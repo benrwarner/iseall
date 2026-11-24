@@ -1,7 +1,69 @@
+<div align="center">
+
 # iseall
 
-**I see all.** A single-binary, zero-dependency server dashboard for Raspberry Pi (and any Linux box).
-One ~8 MB static Go binary serves a live web UI: open it from your laptop or phone, or full-screen on the Pi's own display.
+**I see all.** One file. Every machine. Everything on it.
+
+A live server dashboard for Raspberry Pis, Linux boxes and Macs that ships as **one ~8 MB binary with zero dependencies**.<br>
+Copy it over, run it, and open a browser. It works out what the machine is and what's running on it, and builds the dashboard to match.
+
+![Go stdlib only](https://img.shields.io/badge/deps-Go%20stdlib%20only-00ADD8)
+![Binary size](https://img.shields.io/badge/binary-~8%20MB-2ea44f)
+![Memory](https://img.shields.io/badge/RAM-~15--20%20MB-2ea44f)
+![UI payload](https://img.shields.io/badge/UI-~50%20KB%20gzipped-2ea44f)
+![Platforms](https://img.shields.io/badge/runs%20on-Pi%201%E2%86%925%20%C2%B7%20Linux%20x86--64%20%C2%B7%20macOS-c51a4a)
+
+</div>
+
+---
+
+## Why iseall
+
+### 🪶 Light enough for a Pi Zero
+- **One static binary, nothing else.** No Node, no Python, no database, no agent fleet, no cgo. The whole UI is embedded and pre-gzipped, so the first load is about 50 KB.
+- **~15–20 MB of RAM** while you're watching, and it drops to a 5 s sampling rate when nobody is. The systemd unit hard-caps it at 96 MB.
+- **Reads the kernel directly.** Stats come straight from `/proc`, `/sys` and cgroups instead of shelling out to `docker stats` or `top`.
+- **Easy on SD cards.** 30 days of history lives in memory and is written to disk every 10 minutes (~400 KB).
+
+### 🔍 Auto-detects everything, configures nothing
+There is no config file to write and no plugins to enable. On startup iseall looks around and lights up what it finds:
+
+| It finds… | …and you get |
+|---|---|
+| A **Raspberry Pi** (read from the device tree) | The exact model, plus **under-voltage and throttling flags** from firmware (falls back to `vcgencmd` on older kernels) |
+| A **PC or server** | The vendor and model from DMI, and CPU temperature from thermal zones or `hwmon` (`coretemp`, `k10temp`) |
+| **Docker** | Containers grouped by compose stack, with live CPU and memory read from cgroups |
+| **systemd** | Every unit, its resource use, its journal and a start-at-boot toggle |
+| **nginx** (Debian `sites-available` *or* `conf.d` layout) | Every site with its domains, upstreams and HTTPS status, a config editor that tests before saving, and Let's Encrypt in one click if `certbot` is installed |
+| **Tailscale** | Every device on your tailnet. Other iseall instances are **discovered automatically** and show live metrics side by side |
+| **Web apps on any port** | Each one's page title, linked from a launchpad with no manual bookmarks |
+| `ufw` / `nftables`, `iwgetid`, `sshd` | Firewall status, Wi-Fi signal and SSH hardening checks |
+| **macOS** | A native backend (sysctl, `ps`, `lsof`, `ioreg`) that hides Linux-only pages instead of showing broken ones |
+
+If a tool isn't installed, its page tells you so instead of failing.
+
+### 🧩 Runs on whatever you've got
+| Target | Binary |
+|---|---|
+| Pi 3 / 4 / 5 / Zero 2 W on a 64-bit OS | `iseall-linux-arm64` |
+| Pi 2 / 3 / 4 on a 32-bit OS | `iseall-linux-armv7` |
+| Pi 1 / Zero / Zero W | `iseall-linux-armv6` |
+| Any x86-64 Linux server or VM | `iseall-linux-amd64` |
+| Apple Silicon Mac | `iseall-darwin-arm64` |
+| Intel Mac | `iseall-darwin-amd64` |
+| Docker (amd64, arm64, arm/v7, arm/v6) | `ghcr.io/benrwarner/iseall` |
+
+## 60-second start
+
+```sh
+git clone https://github.com/benrwarner/iseall && cd iseall
+sudo ./install.sh        # Linux / Pi: picks the right binary for your CPU and starts on boot
+./install-mac.sh         # macOS: per-user LaunchAgent, no sudo
+```
+
+Open `http://<host>:8765` and set a password. That's the whole setup.
+
+---
 
 ## What's in it
 
@@ -42,16 +104,30 @@ sudo ./install.sh --uninstall
 Open `http://<pi-ip>:8765`. The first visit asks you to create a password.
 To reset it: `sudo iseall -passwd -config /etc/iseall/config.json`.
 
+## Install on a Mac
+
+```sh
+./build.sh                         # also builds dist/iseall-darwin-{arm64,amd64}
+# copy the folder to the Mac (e.g. scp over Tailscale), then — no sudo:
+./install-mac.sh                   # per-user LaunchAgent, starts at login, Background priority
+./install-mac.sh --uninstall
+```
+
+On macOS you get Overview, Trends, Processes, Network, Storage, Tailscale, Docker (Docker Desktop), Ports and
+Terminal. The systemd, journald, nginx, startup and security pages are Linux-only and hidden. Stats come from
+sysctl, `ps`, `lsof`, `ioreg` and one long-lived `iostat` — no cgo, no root. Without root, Ports only lists
+your own user's sockets. Per-core CPU and temperature are not available.
+
 ## Container image (GHCR)
 
-Every push to `main` runs `.github/workflows/ghcr.yml`. It vets and builds the code, then publishes a multi-arch image (amd64, arm64, arm/v7, arm/v6) to `ghcr.io/<owner>/<repo>` tagged `latest` and `sha-<commit>`.
+Every push to `main` runs `.github/workflows/ghcr.yml`. It vets and builds the code, then publishes a multi-arch image (amd64, arm64, arm/v7, arm/v6) to `ghcr.io/benrwarner/iseall` tagged `latest` and `sha-<commit>`.
 
 ```sh
 docker run -d --name iseall --restart unless-stopped \
   --pid host --network host --privileged \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v iseall-config:/etc/iseall \
-  ghcr.io/<owner>/<repo>:latest
+  ghcr.io/benrwarner/iseall:latest
 ```
 
 Host PID and network namespaces let it see real processes, ports and interfaces, and the socket mount enables Docker management. The native install above is still the recommended way to run iseall. Inside a container, **Services, Startup apps, Logs and power actions don't work** (there's no host systemd or journal), and the terminal opens a shell inside the container, not on the host.
@@ -69,6 +145,7 @@ Host PID and network namespaces let it see real processes, ports and interfaces,
 
 iseall runs as **root** (it must, to see every process and socket and to manage services and containers), and its terminal gives a root shell. Treat the password like the root password.
 
+- **Set the password right after install.** Until one exists, whoever opens the dashboard first gets to set it. Do that before it's reachable by anyone else, or set it from a shell first with `sudo iseall -passwd`. The Tailscale page flags unclaimed instances.
 - Passwords are PBKDF2-SHA256. Sessions are HMAC-signed `HttpOnly`/`SameSite=Strict` cookies, and changing the password signs everyone out.
 - Login is rate-limited per IP, and every mutating request needs a custom header (CSRF). The WebSocket checks the Origin.
 - `/api/pulse` (the per-device health summary behind the Tailscale page) needs no login but answers **only Tailscale addresses** (100.64.0.0/10, fd7a:115c:a1e0::/48). It holds only coarse health numbers (no process names, logs or controls) and can be switched off under Settings → Tailnet.
@@ -83,3 +160,7 @@ iseall runs as **root** (it must, to see every process and socket and to manage 
 -passwd                set the password interactively and exit
 -version
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

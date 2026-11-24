@@ -551,13 +551,13 @@ const PAGES = [
   { id: 'storage', t: 'Storage', i: 'disk', k: 'f' },
   { id: 'tailnet', t: 'Tailscale', i: 'mesh', k: 'm' },
   { id: 'docker', t: 'Docker', i: 'box', sec: 'Manage', k: 'd', cnt: 'n-docker' },
-  { id: 'services', t: 'Services', i: 'layers', k: 's', cnt: 'n-services' },
-  { id: 'nginx', t: 'Nginx', i: 'server', k: 'w' },
-  { id: 'startup', t: 'Startup', i: 'rocket', k: 'b' },
+  { id: 'services', linux: 1, t: 'Services', i: 'layers', k: 's', cnt: 'n-services' },
+  { id: 'nginx', linux: 1, t: 'Nginx', i: 'server', k: 'w' },
+  { id: 'startup', linux: 1, t: 'Startup', i: 'rocket', k: 'b' },
   { id: 'ports', t: 'Ports', i: 'plug', k: 'x' },
-  { id: 'logs', t: 'Logs', i: 'list', sec: 'Tools', k: 'l' },
+  { id: 'logs', linux: 1, t: 'Logs', i: 'list', sec: 'Tools', k: 'l' },
   { id: 'terminal', t: 'Terminal', i: 'term', k: 't' },
-  { id: 'security', t: 'Security', i: 'shield', k: 'y' },
+  { id: 'security', linux: 1, t: 'Security', i: 'shield', k: 'y' },
   { id: 'settings', t: 'Settings', i: 'gear', k: 'c' },
 ];
 const P = {};
@@ -643,6 +643,15 @@ function renderShellInfo() {
   document.title = `${S.info.hostname} · iseall`;
   const c = $('#title .crumb');
   if (c) c.textContent = '· ' + S.info.hostname;
+  // systemd / journald / nginx / apt pages have nothing to show on a Mac
+  if (S.info.platform === 'darwin') {
+    PAGES.filter(p => p.linux).forEach(p => { const a = $(`.nav a[data-p="${p.id}"]`); if (a) a.style.display = 'none'; });
+    $$('.nav .nav-sec').forEach(sec => {
+      let n = sec.nextElementSibling, any = false;
+      while (n && !n.classList.contains('nav-sec')) { if (n.style.display !== 'none') any = true; n = n.nextElementSibling; }
+      sec.style.display = any ? '' : 'none';
+    });
+  }
 }
 
 function parseHash() {
@@ -2745,7 +2754,7 @@ function openPalette() {
     <div class="foot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>`);
   const inp = $('input', o.el), res = $('.res', o.el);
   const items = [];
-  PAGES.forEach(p => items.push({ g: 'Pages', t: p.t, i: p.i, k: `g ${p.k}`, fn: () => navigate(p.id) }));
+  PAGES.filter(p => !(p.linux && S.info && S.info.platform === 'darwin')).forEach(p => items.push({ g: 'Pages', t: p.t, i: p.i, k: `g ${p.k}`, fn: () => navigate(p.id) }));
   items.push(
     { g: 'Actions', t: 'New startup app', i: 'rocket', fn: () => { navigate('startup'); setTimeout(() => appForm(null, () => pageId === 'startup' && page.load().catch(() => { })), 120); } },
     { g: 'Actions', t: 'New terminal session', i: 'term', fn: () => openTerminal() },
