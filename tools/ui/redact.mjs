@@ -22,7 +22,7 @@ export async function redact(page, base) {
       [/\b([\w-]+\.)?tail[0-9a-f]+\.ts\.net\b/gi, (m, sub) => (sub || '') + 'tailnet.ts.net'],
       [/\b([0-9a-f]{2}:){5}[0-9a-f]{2}\b/gi, '00:00:5e:00:53:01'],
       // global IPv6 (2000::/3) and Tailscale ULA, keep loopback/link-local
-      [/\b(?:2[0-9a-f]{3}|fd7a):[0-9a-f:]+(?:\/\d+)?/gi, '2001:db8::1'],
+      [/\b(?:2[0-9a-f]{3}|fd7a|fe80):[0-9a-f:]+(?:\/\d+)?/gi, '2001:db8::1'],
       [/\b100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/g, '100.64.0.1'],
     ];
     nm.sort((a, b) => b[0].length - a[0].length).forEach(([n, to]) => rules.push([new RegExp(`(^|[^\\w-])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'g'), `$1${to}`]));

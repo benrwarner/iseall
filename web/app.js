@@ -1387,7 +1387,7 @@ P.processes = {
       <div id="ps-bulk"></div>
       <div class="card flush fill"><div class="tbl-wrap"><table class="tbl" id="ps-t">
         <thead><tr>${selTh('processes')}
-          <th data-sort="pid" class="r">PID</th><th data-sort="name" data-lock>Process</th><th data-sort="user" class="hide-sm">User</th>
+          <th data-sort="pid" class="r hide-sm">PID</th><th data-sort="name" data-lock>Process</th><th data-sort="user" class="hide-sm">User</th>
           <th data-sort="cpu">CPU</th><th data-sort="rss">Memory</th><th data-sort="thr" class="r hide-sm hide-md">Threads</th>
           <th data-sort="start" class="hide-sm hide-md">Age</th><th class="hide-sm">Command</th><th data-lock><span class="sr-only">Actions</span></th></tr></thead>
         <tbody id="ps-b">${skelRows(10)}</tbody></table></div></div>`;
@@ -1470,7 +1470,7 @@ P.processes = {
       const st = p.st === 'Z' ? '<span class="badge crit">zombie</span>' : p.st === 'D' ? '<span class="badge warn">disk wait</span>' : p.st === 'T' ? '<span class="badge warn">stopped</span>' : '';
       const on = this.sel.has(p.pid);
       return `<tr class="click${on ? ' sel' : ''}${kf && +kf.pid === p.pid ? ' kf' : ''}" data-pid="${p.pid}">${selTd(p.pid, on, p.name)}
-        <td class="r mono mute">${p.pid}</td>
+        <td class="r mono mute hide-sm">${p.pid}</td>
         <td><div class="row" style="gap:var(--space-1) var(--space-2);flex-wrap:wrap;max-width:260px"><b class="trunc" style="max-width:180px" title="${esc(p.name)}">${esc(p.name)}</b>${tags}${st}</div></td>
         <td class="hide-sm mute"><div class="trunc" style="max-width:96px" title="${esc(p.user)}">${esc(p.user)}</div></td>
         <td><div class="cellbar" title="% of one core">${bar(p.cpu, lvl(p.cpu, 60, 90), 'thin')}<span>${p.cpu.toFixed(1)}%</span></div></td>

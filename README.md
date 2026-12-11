@@ -69,10 +69,10 @@ Open `http://<host>:8765` and set a password. That's the whole setup.
 
 | Page | What you get |
 |---|---|
-| **Overview** | Live CPU / memory / temperature / disk gauges, 5-minute charts, per-core heat grid, load, Pi under-voltage & throttle flags, alerts, and a launchpad for every web app on the box |
+| **Overview** | A dashboard that fits one screen: KPI tiles (CPU, memory, temperature, disk, load, failed units) with sparklines and a change against the last hour, CPU/memory and network charts over live / 1h / 24h, per-core, disk I/O and filesystem tabs, an activity feed, and a launchpad for every web app on the box. Widgets can be hidden from *Customize* |
 | **Trends** | Rolling averages over 1h / 6h / 24h / 7d / 30d for CPU, memory, temperature, load, network and disk: averages, peaks, totals, plain-English insights (e.g. "last hour is 2× busier than usual", "peaked near the throttle point") and a busiest-hours-of-day chart. History survives reboots |
 | **Processes** | Every process with CPU, memory, age, command line, and the **Docker container or systemd service it belongs to**. Sort, filter, signal, renice, inspect |
-| **Network** | Per-interface live throughput, addresses, Wi-Fi signal, errors/drops, gateway & DNS |
+| **Network** | Live throughput, routing, and an interface list with a detail pane: addresses, Wi-Fi signal, errors/drops |
 | **Tailscale** | Every device on your tailnet: online/offline, last seen, direct vs relayed, traffic, IPs (click to copy). Online peers are checked for another iseall on the same port, and any that have one get an **Open iseall** button (also in Ctrl K) plus **live metrics**: CPU, memory, temperature, disk, a CPU sparkline, uptime, load, 24h average, containers and alert status. A summary counts dashboards that need attention. Unclaimed dashboards with no password set are flagged |
 | **Storage** | Filesystems (with a timeout so dead NFS mounts can't hang it), inodes, devices, per-disk I/O |
 | **Docker** | Containers grouped by compose stack: start/stop/restart/pause/kill/remove, live CPU sparklines, memory, health, logs, inspect (secrets masked), **shell into the container**, set the restart policy (= start on boot). Stack *Update* (pull + up), images, volumes, networks, prune |
@@ -84,10 +84,11 @@ Open `http://<host>:8765` and set a password. That's the whole setup.
 | **Terminal** | Real shells in the browser (multiple tabs; they stay alive while you browse) |
 | **Security** | Failed SSH logins & top offending IPs, sessions, firewall, sshd posture checks, exposed ports, pending apt updates |
 | **Report** | A **server security checklist** you run with one button: an *Initial audit* (identity, access & sudo, SSH hardening, running services, open ports, optional external scan of a domain/IP you own, firewall layers, Docker exposure, updates, cron & persistence, AppArmor/SELinux, logs, SUID & secret-file permissions, TLS, backups) and the *Daily / Weekly / Monthly / Quarterly* routines. Every run is read-only, flags what changed since the last one (new users, SSH keys, sudo rules, listeners, cron jobs, units, SUID files, firewall rules), tracks things only you can confirm (restore tested, router forwards reviewed…), keeps a change log, and exports to Markdown. **Agent brief**: one click downloads (or copies) a Markdown brief to paste into a coding agent. It includes instructions for the agent, the real port table, every finding with its evidence, and the raw output of the checklist commands captured during that run (`ss -tulnp`, `ufw status verbose`, `sshd -T`, `apt list --upgradable`, …), with common secret patterns masked. It's rendered from [`agent_report.md.tmpl`](agent_report.md.tmpl); put an edited copy named `agent-report.md.tmpl` next to the config to customise it without rebuilding |
-| **Settings** | Alert thresholds, theme, Lite mode, password, reboot/shutdown |
+| **Settings** | Alert thresholds, Lite mode, layout reset, tailnet sharing, password, reboot/shutdown |
 
 `Ctrl K` opens a command palette that searches pages, containers, services, processes and web UIs, and runs actions.
-`g` then a letter jumps between pages, `[` collapses the sidebar to icons, and `/` focuses the filter.
+`g` then a letter jumps between pages, `[` collapses the sidebar to icons, `/` focuses the filter, `j`/`k` move through table rows, `x` selects one for bulk actions, `r` refreshes, and `?` lists every shortcut.
+Tables remember their column visibility and density, and filters live in the URL so a filtered view can be bookmarked or shared.
 
 ## Install on the Pi
 
