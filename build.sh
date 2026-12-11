@@ -5,7 +5,7 @@
 # MINIFY=0 ./build.sh skips the step and embeds web/ as written; then only Go is needed.
 set -eu
 cd "$(dirname "$0")"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-1.1.0}"
 MINIFY="${MINIFY:-1}"
 TAGS=""
 if [ "$MINIFY" = 1 ]; then

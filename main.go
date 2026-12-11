@@ -26,7 +26,7 @@ import (
 	"time"
 )
 
-var version = "1.0.0"
+var version = "1.1.0"
 
 func main() {
 	addr := flag.String("addr", ":8765", "listen address")
