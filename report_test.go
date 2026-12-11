@@ -162,3 +162,43 @@ func mkdirWrite(p, content string) error {
 	}
 	return os.WriteFile(p, []byte(content), 0600)
 }
+
+func TestAgentReportTemplate(t *testing.T) {
+	rep := &Report{ID: "r1", Mode: "initial", Host: "box", OS: "Debian 12", Started: 1, Finished: 30, Root: true,
+		Counts:   map[string]int{"fail": 1, "warn": 0, "pass": 1},
+		Sections: []string{"changes", "ports", "manual"},
+		Checks: []Check{
+			{ID: "ports-risky", Sec: "ports", Title: "1 dangerous exposure", Status: "fail", Detail: "Redis is open", Fix: "bind 127.0.0.1", Cmd: "sudo ss -tulnp", Evidence: []string{"tcp/6379 redis on 0.0.0.0 ```"}},
+			{ID: "ports-ok", Sec: "ports", Title: "fine", Status: "pass"},
+			{ID: "restore", Sec: "manual", Title: "Restore tested", Status: "manual"},
+		},
+		Ports: []listener{{Proto: "tcp", Port: 6379, Addrs: []string{"0.0.0.0"}, Proc: "redis-server", PID: 42, Scope: "public", FW: "open", Risk: "crit", Notes: []string{"Redis | open"}}},
+		Raw:   []rawOut{{Cmd: "ss -tulnp", Why: "listeners", Output: "tcp LISTEN 0 511 0.0.0.0:6379"}},
+	}
+	md, err := renderAgentReport(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"# Server security brief: box", "| 6379/tcp | `0.0.0.0` | all interfaces | redis-server | 42 |", "Redis \\| open",
+		"### 1. [FAIL] 1 dangerous exposure", "````text", "### `ss -tulnp`", "0.0.0.0:6379", "- [ ] **Restore tested**", "## Instructions for the agent"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("brief missing %q", want)
+		}
+	}
+	if strings.Contains(md, "<no value>") {
+		t.Error("template printed <no value>")
+	}
+}
+
+func TestRedact(t *testing.T) {
+	in := "DB_PASSWORD=hunter2 api_key: abc123 url=https://bob:s3cret@host/x PasswordAuthentication no"
+	out := redact(in)
+	for _, leak := range []string{"hunter2", "abc123", "s3cret"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("leaked %q in %q", leak, out)
+		}
+	}
+	if !strings.Contains(out, "PasswordAuthentication no") {
+		t.Errorf("over-redacted: %q", out)
+	}
+}

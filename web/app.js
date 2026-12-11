@@ -2866,7 +2866,16 @@ P.report = {
     }
     if ((b = t.closest('[data-copy]'))) { copyText(b.dataset.copy); return; }
     if ((b = t.closest('[data-port]'))) { const l = (this.rep.ports || []).find(x => x.proto + '/' + x.port === b.dataset.port); if (l) portInventory(l, this.d.inventory, () => this.load()); return; }
-    if (t.closest('#rp-md')) return this.exportMD();
+    if ((b = t.closest('#rp-agent'))) {
+      e.stopPropagation();
+      return showMenu(b, [
+        { label: 'Download brief (.md)', icon: 'download', fn: () => this.agent('download') },
+        { label: 'Copy brief to clipboard', icon: 'copy', fn: () => this.agent('copy') },
+        { label: 'Preview brief', icon: 'eye', fn: () => this.agent('preview') },
+        '-',
+        { label: 'Download short summary (.md)', icon: 'list', fn: () => this.exportMD() },
+      ]);
+    }
     if (t.closest('#rp-cl-add')) return this.addChange();
     if ((b = t.closest('[data-cl-del]'))) { act(() => post('/api/report/changes', { delete: +b.dataset.clDel }), 'Removed').then(() => this.load(), () => { }); return; }
     if ((b = t.closest('[data-go]'))) navigate(b.dataset.go);
@@ -2936,7 +2945,7 @@ P.report = {
         </div>
         <div class="row wrap" style="gap:8px">
           ${hist.length > 1 ? `<label class="sr-only" for="rp-hist">Earlier reports</label><select class="mini" id="rp-hist">${hist.map(h => `<option value="${esc(h.id)}" ${h.id === r.id ? 'selected' : ''}>${esc((RMODES.find(m => m.id === h.mode) || {}).t || h.mode)} · ${new Date(h.finished * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${new Date(h.finished * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${h.counts.fail || 0}✕ ${h.counts.warn || 0}!</option>`).join('')}</select>` : ''}
-          <button class="btn" id="rp-md">${ic('download')}Export</button>
+          <button class="btn pri" id="rp-agent" aria-haspopup="menu" title="A Markdown brief with real command output, ready to paste into a coding agent">${ic('report')}Agent brief</button>
         </div>
       </div>
       <div class="summary mt">${sum.map(([l, v, sub, c, f]) => `<button class="card rp-sum${this.f === f ? ' on' : ''}" data-rf="${f}"><div class="label">${l}</div><div class="big ${c}">${v}</div><div class="label">${sub}</div></button>`).join('')}</div>
@@ -2973,6 +2982,36 @@ P.report = {
     $('#cl-err').classList.add('hide');
     try { await act(() => post('/api/report/changes', { date: v('cl-date'), change: v('cl-change'), reason: v('cl-reason'), verified: v('cl-ver'), rollback: v('cl-rb') }), 'Change recorded'); } catch { return; }
     this.load();
+  },
+  // the brief is rendered server-side from agent_report.md.tmpl with this report's real command output
+  async agent(how) {
+    const r = this.rep;
+    let md;
+    try {
+      const res = await fetch(`/api/report/r/${encodeURIComponent(r.id)}/agent`, { headers: { 'X-Iseall': '1' }, credentials: 'same-origin' });
+      if (res.status === 401) { showLogin(); return; }
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+      md = await res.text();
+    } catch (e) { toast('Couldn\'t build the brief: ' + e.message, 'crit', 6000); return; }
+    const name = `iseall-brief-${r.host}-${r.id}.md`;
+    const kb = Math.max(1, Math.round(md.length / 1024));
+    if (how === 'download') { download(name, md); toast(`Downloaded ${name} (${kb} KB)`); return; }
+    if (how === 'copy') {
+      const ok = () => toast(`Brief copied (${kb} KB): paste it into your coding agent`);
+      if (navigator.clipboard && isSecureContext) { navigator.clipboard.writeText(md).then(ok, () => toast('Clipboard blocked: use Download instead', 'warn')); return; }
+      const ta = document.createElement('textarea'); ta.value = md; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); ok(); } catch { toast('Clipboard blocked: use Download instead', 'warn'); }
+      ta.remove();
+      return;
+    }
+    const d = drawer({
+      title: 'Agent brief', sub: `${esc(r.host)} · ${kb} KB · ${md.split('\n').length} lines`,
+      head: `<button class="btn sm" data-dl>${ic('download')}Download</button><button class="btn sm" data-cp>${ic('copy')}Copy</button>`,
+      body: `<p class="mute" style="margin:0 0 10px;font-size:12.5px">Built from the template <span class="mono">agent_report.md.tmpl</span> (override it with <span class="mono">agent-report.md.tmpl</span> next to iseall's config). Secrets matching common patterns are masked; check before pasting anywhere.</p><pre class="out" style="max-height:none">${esc(md)}</pre>`,
+    });
+    $('[data-dl]', d.el).onclick = () => { download(name, md); toast(`Downloaded ${name}`); };
+    $('[data-cp]', d.el).onclick = () => this.agent('copy');
   },
   exportMD() {
     const r = this.rep, cs = this.checks();

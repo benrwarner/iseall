@@ -45,6 +45,7 @@ type Report struct {
 	Checks   []Check        `json:"checks"`
 	Ports    []listener     `json:"ports"`
 	Firewall fwSummary      `json:"firewall"`
+	Raw      []rawOut       `json:"raw,omitempty"` // real command output, for the agent brief
 }
 
 // modeSections maps each routine in the checklist to the sections it covers. "changes" and "manual" always run.
@@ -126,6 +127,13 @@ func runReport(mode, target string, secs []string) {
 
 	results := make([][]Check, len(secs))
 	var wg sync.WaitGroup
+	var raw []rawOut
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer func() { recover() }()
+		raw = collectRaw(rc)
+	}()
 	for i, s := range secs {
 		wg.Add(1)
 		go func(i int, s string) {
@@ -154,6 +162,7 @@ func runReport(mode, target string, secs []string) {
 	jobDone("manual")
 
 	rep.Checks = checks
+	rep.Raw = raw
 	rep.Counts = map[string]int{}
 	for _, c := range checks {
 		rep.Counts[c.Status]++

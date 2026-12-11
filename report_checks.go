@@ -1206,12 +1206,14 @@ func secUpdates(r *rctx) []Check {
 		}
 	case has("apt"):
 		a := readApt(r.ctx)
-		var secPk, all []string
+		var secPk, other, all []string
 		for _, p := range a.Packages {
 			line := fmt.Sprintf("%v  %v", p["name"], p["version"])
 			all = append(all, line)
 			if p["security"] == true {
 				secPk = append(secPk, line)
+			} else {
+				other = append(other, line)
 			}
 		}
 		age := time.Duration(a.ListsAge) * time.Second
@@ -1221,7 +1223,7 @@ func secUpdates(r *rctx) []Check {
 		}
 		switch {
 		case len(secPk) > 0:
-			out = append(out, ck(s, "apt", "fail", plural(len(secPk), "security update")+" pending", fmt.Sprintf("%d upgradable in total.%s", len(all), stale), "sudo apt update && sudo apt upgrade", append(secPk, all...)...).cmd("apt list --upgradable"))
+			out = append(out, ck(s, "apt", "fail", plural(len(secPk), "security update")+" pending", fmt.Sprintf("%d upgradable in total.%s", len(all), stale), "sudo apt update && sudo apt upgrade", append(append(append([]string{"# security"}, secPk...), "# other"), other...)...).cmd("apt list --upgradable"))
 		case len(all) > 0:
 			out = append(out, ck(s, "apt", "warn", plural(len(all), "package update")+" pending", "None are flagged security."+stale, "sudo apt update && sudo apt upgrade", all...).cmd("apt list --upgradable"))
 		default:
