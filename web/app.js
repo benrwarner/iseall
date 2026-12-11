@@ -2258,7 +2258,7 @@ function formDrawer({ title, sub = '', body, ok = 'Save', validate = () => ({}),
     const submit = async () => {
       touched = true;
       const bad = show(validate(get));
-      if (bad.length) { const f = get(bad[0]); if (f) { const d = f.closest('details'); if (d) d.open = true; f.focus(); } return; }
+      if (bad.length) { let f = get(bad[0]); if (f) { const d = f.closest('details'); if (d) d.open = true; if (f.type === 'hidden') f = $('button', f.closest('.field')) || f; f.focus(); } return; }
       const btn = $('[data-ok]', o.el); btn.disabled = true; btn.classList.add('busy');
       $('[data-ferr]', o.el).textContent = '';
       try { await onOk(get); done = true; o.close(); res(true); }
@@ -2334,46 +2334,70 @@ P.ports = {
   every: 5000,
   mount(el, q) {
     this.el = el;
-    this.tab = q.get('tab') || 'map'; this.q = ''; this.f = 'all'; this.d = null;
+    this.tab = ['map', 'listen', 'conns'].includes(q.get('tab')) ? q.get('tab') : 'map';
+    this.q = (q.get('q') || '').toLowerCase(); this.f = q.get('f') || 'all'; this.d = null;
     el.innerHTML = `
-      <div class="summary" id="pt-sum">${'<div class="card"><div class="skel"></div><div class="skel"></div></div>'.repeat(5)}</div>
-      <div class="tabs" id="pt-tabs">${[['map', 'map', 'Map'], ['listen', 'plug', 'Listening'], ['conns', 'link', 'Connections']].map(([k, i, t]) => `<button data-t="${k}" class="${this.tab === k ? 'on' : ''}">${ic(i)}${t}</button>`).join('')}</div>
-      <div class="toolbar ${this.tab === 'listen' || this.tab === 'conns' ? '' : 'hide'}" id="pt-tb">
-        <div class="search">${ic('search')}<input class="in" id="pt-q" placeholder="Port, process, container…  ( / )"></div>
-        <div class="btn-group ${this.tab === 'listen' ? '' : 'hide'}" id="pt-f"><button data-f="all" class="on">All</button><button data-f="public">Exposed</button><button data-f="local">Local only</button><button data-f="web">Web UIs</button><button data-f="tcp">TCP</button><button data-f="udp">UDP</button></div>
+      <div class="ph">
+        <div class="tabs" id="pt-tabs" aria-label="Ports">${[['map', 'map', 'Map'], ['listen', 'plug', 'Listening'], ['conns', 'link', 'Connections']].map(([k, i, t]) => `<button data-t="${k}">${ic(i)}${t}</button>`).join('')}</div>
+        <div class="r" id="pt-tb">
+          ${searchBox('pt-q', 'Port, process, container…  ( / )', q.get('q') || '')}
+          ${chipBar('pt-f', [['all', 'All'], ['public', 'Exposed'], ['local', 'Local only'], ['web', 'Web UIs'], ['tcp', 'TCP'], ['udp', 'UDP']], this.f, 'Port filter')}
+          ${tblBtn('pt-tt')}
+        </div>
       </div>
-      <div id="pt-b"></div>`;
-    $('#pt-tabs', el).onclick = e => { const b = e.target.closest('[data-t]'); if (!b) return; this.tab = b.dataset.t; $$('#pt-tabs button').forEach(x => x.classList.toggle('on', x === b)); $('#pt-f').classList.toggle('hide', this.tab !== 'listen'); $('#pt-tb').classList.toggle('hide', this.tab === 'map'); this.render(); };
-    $('#pt-f', el).onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; this.f = b.dataset.f; $$('#pt-f button').forEach(x => x.classList.toggle('on', x === b)); this.render(); };
-    $('#pt-q', el).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.render(); }, 120);
+      <div class="strip" id="pt-sum">${'<div class="stat"><div class="skel"></div><div class="skel"></div></div>'.repeat(5)}</div>
+      <div id="pt-b" class="fill col"></div>`;
+    $('#pt-tabs', el).onclick = e => { const b = e.target.closest('[data-t]'); if (!b) return; this.tab = b.dataset.t; this.sync(); };
+    $('#pt-f', el).onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; this.f = b.dataset.f; this.sync(); };
+    $('#pt-q', el).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.sync(); }, 120);
+    $('#pt-tt', el).onclick = e => { e.stopPropagation(); const t = $('#pt-b table'); if (t) tblMenu(e.currentTarget, 'ports-' + this.tab, t); };
+    $('#pt-sum', el).onclick = e => { const b = e.target.closest('[data-tab]'); if (!b) return; this.tab = b.dataset.tab; if (b.dataset.f) this.f = b.dataset.f; this.sync(); };
     $('#pt-b', el).onclick = e => {
+      const p = e.target.closest('[data-pid]');
+      if (p) { e.preventDefault(); procDrawer({ pid: +p.dataset.pid, name: p.dataset.name }); return; }
+      if (e.target.closest('a[href]')) return;
       const n = e.target.closest('[data-port]');
       if (n && this.d) { const l = this.d.listen.find(x => x.proto + '/' + x.port === n.dataset.port); if (l) portInventory(l, this.d.inventory, () => this.poll()); return; }
       if (e.target.closest('[data-go]')) return navigate('report');
-      const p = e.target.closest('[data-pid]');
-      if (p) procDrawer({ pid: +p.dataset.pid, name: p.dataset.name });
     };
+    this.sync(true);
   },
-  async poll() { const d = await api('/api/ports'); S.cache.ports = d; if (pageId !== 'ports') return; this.d = d; this.render(); },
+  sync(first) {
+    $$('#pt-tabs button').forEach(x => x.classList.toggle('on', x.dataset.t === this.tab));
+    $$('#pt-f button').forEach(x => x.classList.toggle('on', x.dataset.f === this.f));
+    $('#pt-tb').classList.toggle('hide', this.tab === 'map');
+    $('#pt-f').classList.toggle('hide', this.tab !== 'listen');
+    setQuery({ tab: this.tab === 'map' ? '' : this.tab, q: this.tab === 'map' ? '' : this.q, f: this.tab === 'listen' && this.f !== 'all' ? this.f : '' });
+    if (!first) this.render();
+  },
+  async poll() {
+    try { const d = await api('/api/ports'); S.cache.ports = d; if (pageId !== 'ports') return; this.d = d; this.render(); }
+    catch (e) { if (!this.d) { $('#pt-b').innerHTML = `<div class="card fill">${errorState(e.message, 'pt-retry')}</div>`; $('#pt-retry').onclick = () => this.poll().catch(() => { }); } throw e; }
+  },
   render() {
     const d = this.d;
     if (!d) return;
     const L = d.listen;
     const pub = L.filter(l => l.scope === 'public');
     const tcp = L.filter(l => l.proto === 'tcp').length;
+    const on = (t, f) => this.tab === t && (!f || this.f === f);
+    const tile = (l, v, s, c, t, f) => `<button class="stat ${c}${on(t, f) ? ' on' : ''}" data-tab="${t}"${f ? ` data-f="${f}"` : ''} aria-pressed="${on(t, f)}"><span class="stat-l">${l}</span><span class="stat-v">${v}</span><span class="stat-s">${s}</span></button>`;
     $('#pt-sum').innerHTML = [
-      ['Listening', L.length, `${tcp} TCP · ${L.length - tcp} UDP`, ''],
-      ['Exposed to network', pub.length, 'bound to every interface', pub.length ? 'warn-t' : 'ok-t'],
-      ['Local only', L.filter(l => l.scope === 'local').length, 'loopback', ''],
-      ['Web interfaces', L.filter(l => l.web).length, 'answer HTTP(S)', ''],
-      ['Established', d.states.ESTABLISHED || 0, `${d.states.TIME_WAIT || 0} in time-wait`, ''],
-    ].map(([l, v, s, c]) => `<div class="card"><div class="label">${l}</div><div class="big ${c}">${v}</div><div class="label">${s}</div></div>`).join('');
+      tile('Listening', L.length, `${tcp} TCP · ${L.length - tcp} UDP`, '', 'listen', 'all'),
+      tile('Exposed to network', pub.length, 'bound to every interface', pub.length ? 'warn' : '', 'listen', 'public'),
+      tile('Local only', L.filter(l => l.scope === 'local').length, 'loopback', '', 'listen', 'local'),
+      tile('Web interfaces', L.filter(l => l.web).length, 'answer HTTP(S)', '', 'listen', 'web'),
+      tile('Established', d.states.ESTABLISHED || 0, `${d.states.TIME_WAIT || 0} in time-wait`, '', 'conns'),
+    ].join('');
     const q = this.q;
     const host = location.hostname;
+    const body = $('#pt-b');
     if (this.tab === 'map') {
       if (overlays.length) return; // don't redraw under an open inventory editor
-      $('#pt-b').innerHTML = `<div class="card">${portMapHTML(L, d.firewall, d.inventory)}
-        <div class="row wrap mt" style="font-size:12.5px"><span class="mute grow">Click a port to record why it's open and who it's for. Reports then flag anything bound wider than intended.</span><button class="btn sm" data-go="report">${ic('report')}Run a security report</button></div></div>`;
+      const sc = $('.pm-zones', body), top = sc ? sc.scrollTop : 0;
+      body.innerHTML = `<div class="card flex fill">${portMapHTML(L, d.firewall, d.inventory).replace('class="pmap"', 'class="pmap fill"')}
+        <div class="row wrap" style="font-size:var(--text-xs);margin-top:var(--space-2);flex:none"><span class="mute grow">Click a port to record why it's open and who it's for. Reports then flag anything bound wider than intended.</span><button class="btn sm" data-go="report">${ic('report')}Run a security report</button></div></div>`;
+      if (top) $('.pm-zones', body).scrollTop = top;
     } else if (this.tab === 'listen') {
       let list = L;
       if (this.f === 'public') list = list.filter(l => l.scope === 'public');
@@ -2381,39 +2405,38 @@ P.ports = {
       if (this.f === 'web') list = list.filter(l => l.web);
       if (this.f === 'tcp' || this.f === 'udp') list = list.filter(l => l.proto === this.f);
       if (q) list = list.filter(l => `${l.port} ${l.proc} ${l.ctr || ''} ${l.unit || ''} ${l.svc || ''} ${(l.web || {}).title || ''}`.toLowerCase().includes(q));
-      $('#pt-b').innerHTML = list.length ? `<div class="ports">${list.map(l => {
-        const scope = l.scope === 'public' ? `<span class="badge warn" title="Reachable from the network">${ic('globe')}exposed</span>` : l.scope === 'lan' ? `<span class="badge info">${esc(l.addrs[0])}</span>` : l.scope === 'vpn' ? `<span class="badge vio" title="Tailscale address">${ic('mesh')}${esc(l.addrs[0])}</span>` : `<span class="badge ok">${ic('lock')}local</span>`;
-        const url = l.web && l.scope !== 'local' ? `${l.web.scheme}://${host}:${l.port}/` : null;
-        return `<div class="card port">
-          <div class="pn"><span>${l.port}</span><small>${l.proto}${l.svc ? ' · ' + esc(l.svc) : ''}</small></div>
-          <div class="meta">
-            <div class="row wrap" style="gap:6px">${scope}${l.conns ? `<span class="badge vio">${plural(l.conns, 'client')}</span>` : ''}</div>
-            ${l.web ? `<div class="title trunc">${esc(l.web.title || (l.web.scheme.toUpperCase() + ' ' + l.web.status))}</div>` : ''}
-            <div class="row wrap" style="gap:6px;font-size:12.5px">
-              ${l.pid ? `<a href="javascript:void 0" class="chip" data-pid="${l.pid}" data-name="${esc(l.proc)}">${ic('cpu')}${esc(l.proc)} · ${l.pid}</a>` : `<span class="chip" title="Owner not visible — run iseall as root">${esc(l.proc || 'unknown owner')}</span>`}
-              ${l.ctr ? `<span class="badge acc">${ic('box')}${esc(l.ctr)}</span>` : ''}${l.unit ? `<span class="badge vio">${esc(l.unit.replace(/\.service$/, ''))}</span>` : ''}
-            </div>
-            <div class="mono dim" style="font-size:11px">${l.addrs.slice(0, 3).map(esc).join('  ')}${l.addrs.length > 3 ? ` +${l.addrs.length - 3}` : ''}</div>
-          </div>
-          ${url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener">${ic('ext')}Open</a>` : ''}
-        </div>`;
-      }).join('')}</div>` : `<div class="card empty">${ic('plug')}<b>No ports match</b></div>`;
+      list = list.slice().sort((a, b) => a.port - b.port || a.proto.localeCompare(b.proto));
+      const scope = l => l.scope === 'public' ? `<span class="badge warn">${ic('globe')}exposed</span>` : l.scope === 'lan' ? `<span class="badge info">LAN · ${esc(l.addrs[0])}</span>` : l.scope === 'vpn' ? `<span class="badge info">${ic('mesh')}tailnet</span>` : `<span class="badge ok">${ic('lock')}local</span>`;
+      body.innerHTML = `<div class="card flush fill"><div class="tbl-wrap">${list.length ? `<table class="tbl" id="pt-t"><thead><tr><th class="r" data-lock>Port</th><th>Service</th><th>Reach</th><th>Owner</th><th class="hide-sm">Addresses</th><th class="r">Clients</th><th data-lock><span class="sr-only">Actions</span></th></tr></thead><tbody>
+        ${list.map(l => {
+          const url = l.web && l.scope !== 'local' ? `${l.web.scheme}://${host}:${l.port}/` : null;
+          return `<tr class="click" data-port="${esc(l.proto + '/' + l.port)}">
+            <td class="r"><b class="mono">${l.port}</b><span class="mute">/${l.proto}</span></td>
+            <td><div class="trunc" style="max-width:260px">${l.web && l.web.title ? `<b>${esc(l.web.title)}</b>` : esc(l.svc || '—')}</div>${l.web ? `<div class="sub">${esc(l.web.scheme.toUpperCase())} ${l.web.status}${l.svc ? ' · ' + esc(l.svc) : ''}</div>` : ''}</td>
+            <td>${scope(l)}</td>
+            <td><div class="row" style="gap:var(--space-1)">${l.pid ? `<a href="#" class="chip" data-pid="${l.pid}" data-name="${esc(l.proc)}">${esc(l.proc)} · ${l.pid}</a>` : `<span class="chip" data-tip="Owner not visible: run iseall as root">${esc(l.proc || 'unknown')}</span>`}${l.ctr ? `<span class="badge acc">${ic('box')}${esc(l.ctr)}</span>` : ''}${l.unit ? `<span class="badge mute">${esc(l.unit.replace(/\.service$/, ''))}</span>` : ''}</div></td>
+            <td class="hide-sm mono mute" style="font-size:var(--text-xs)">${l.addrs.slice(0, 2).map(esc).join(' ')}${l.addrs.length > 2 ? ` +${l.addrs.length - 2}` : ''}</td>
+            <td class="r num">${l.conns || '<span class="mute">—</span>'}</td>
+            <td class="acts">${url ? `<a class="ib" href="${esc(url)}" target="_blank" rel="noopener" aria-label="Open port ${l.port} in a new tab" data-tip="Open">${ic('ext')}</a>` : ''}<button class="ib" data-port="${esc(l.proto + '/' + l.port)}" aria-label="Record why port ${l.port} is open" data-tip="Why is it open?">${ic('edit')}</button></td></tr>`;
+        }).join('')}</tbody></table>` : `<div class="empty">${ic('plug')}<b>No ports match</b>Try another filter.</div>`}</div></div>`;
+      applyTbl('ports-listen', $('#pt-t'));
     } else {
       let cs = d.conns || [];
       if (q) cs = cs.filter(c => `${c.remote} ${c.rport} ${c.lport} ${c.proc} ${c.state}`.toLowerCase().includes(q));
       const byRemote = {};
       cs.forEach(c => { byRemote[c.remote] = (byRemote[c.remote] || 0) + 1; });
       const top = Object.entries(byRemote).sort((a, b) => b[1] - a[1]).slice(0, 8);
-      $('#pt-b').innerHTML = `<div class="grid g3">
-        <div class="card flush span2"><div class="tbl-wrap" style="max-height:calc(100vh - 390px);min-height:300px"><table class="tbl"><thead><tr><th>Remote</th><th>Local</th><th>Process</th><th>State</th><th>Dir</th></tr></thead><tbody>
-          ${cs.map(c => `<tr><td class="mono">${esc(c.remote)}<span class="dim">:${c.rport}</span></td><td class="mono">${esc(c.local)}<span class="dim">:${c.lport}</span></td>
-            <td>${c.pid ? `<a href="javascript:void 0" data-pid="${c.pid}" data-name="${esc(c.proc)}">${esc(c.proc)}</a>` : '<span class="dim">—</span>'}</td>
+      body.innerHTML = `<div class="grid fill" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
+        <div class="card flush fill"><div class="tbl-wrap">${cs.length ? `<table class="tbl" id="pt-t"><thead><tr><th data-lock>Remote</th><th>Local</th><th>Process</th><th>State</th><th>Direction</th></tr></thead><tbody>
+          ${cs.map(c => `<tr><td class="mono">${esc(c.remote)}<span class="mute">:${c.rport}</span></td><td class="mono">${esc(c.local)}<span class="mute">:${c.lport}</span></td>
+            <td>${c.pid ? `<a href="#" data-pid="${c.pid}" data-name="${esc(c.proc)}">${esc(c.proc)}</a>` : '<span class="mute">—</span>'}</td>
             <td><span class="badge ${c.state === 'ESTABLISHED' ? 'ok' : 'mute'}">${esc(c.state.toLowerCase().replace('_', ' '))}</span></td>
-            <td>${c.in ? `<span class="badge info">${ic('down')}in</span>` : `<span class="badge vio">${ic('up')}out</span>`}</td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">No connections</div></td></tr>'}
-        </tbody></table></div></div>
-        <div class="card"><div class="card-h"><h3>Top remotes</h3></div>${top.map(([ip, n]) => `<div class="li"><span class="mono grow trunc">${esc(ip)}</span><span class="badge mute">${n}</span></div>`).join('') || '<span class="mute">—</span>'}
-          <div class="card-h" style="margin-top:18px"><h3>TCP states</h3></div><div class="col" style="gap:6px">${Object.entries(d.states).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div class="kv"><span>${esc(k.toLowerCase().replace('_', ' '))}</span><span>${v}</span></div>`).join('')}</div></div>
+            <td>${c.in ? `<span class="badge info">${ic('down')}in</span>` : `<span class="badge mute">${ic('up')}out</span>`}</td></tr>`).join('')}
+        </tbody></table>` : `<div class="empty">${ic('link')}<b>No connections</b>${q ? 'Nothing matches the search.' : 'Nothing is connected right now.'}</div>`}</div></div>
+        <div class="card flex"><div class="card-h"><h3>Top remotes</h3></div><div class="card-b">${top.map(([ip, n]) => `<div class="kv" style="margin-bottom:var(--space-1)"><span class="mono trunc">${esc(ip)}</span><span class="badge mute">${n}</span></div>`).join('') || '<span class="mute">—</span>'}
+          <h3 style="margin:var(--space-4) 0 var(--space-2);font-size:var(--text-sm)">TCP states</h3><div class="col" style="gap:var(--space-1)">${Object.entries(d.states).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div class="kv"><span>${esc(k.toLowerCase().replace('_', ' '))}</span><span class="num">${v}</span></div>`).join('')}</div></div></div>
       </div>`;
+      applyTbl('ports-conns', $('#pt-t'));
     }
   },
 };
@@ -3387,44 +3410,40 @@ function portMapHTML(listen, fw, inv, { compact = false } = {}) {
 function portInventory(l, inv, after) {
   const key = l.proto + '/' + l.port;
   const e = (inv || {})[key] || {};
-  const suggest = l.scope === 'public' ? 'public' : l.scope;
   const aud = e.audience || '';
-  modal({
-    title: `${l.port}/${l.proto}${l.svc ? ' · ' + esc(l.svc) : ''}`, ok: 'Save', wide: true,
-    body: `<dl class="kvs" style="margin-bottom:14px">
-        <dt>Process</dt><dd>${esc(l.proc || 'unknown')}${l.pid ? ` <span class="mono dim">pid ${l.pid}</span>` : ''}</dd>
+  const zone = ZONES.find(z => z.id === l.scope).t;
+  formDrawer({
+    title: `${l.port}/${l.proto}${l.svc ? ' · ' + esc(l.svc) : ''}`, sub: 'Why is this port open?', ok: 'Save',
+    body: `<dl class="kvs">
+        <dt>Process</dt><dd>${esc(l.proc || 'unknown')}${l.pid ? ` <span class="mono mute">pid ${l.pid}</span>` : ''}</dd>
         ${l.ctr ? `<dt>Container</dt><dd>${esc(l.ctr)}</dd>` : ''}${l.unit ? `<dt>Service</dt><dd>${esc(l.unit)}</dd>` : ''}
-        <dt>Bound to</dt><dd class="mono">${l.addrs.map(esc).join('  ')} <span class="badge mute">${ZONES.find(z => z.id === l.scope).t}</span></dd>
+        <dt>Bound to</dt><dd class="mono">${l.addrs.map(esc).join('  ')} <span class="badge mute">${zone}</span></dd>
         ${l.fw ? `<dt>Firewall</dt><dd>${esc({ open: 'Allowed from anywhere', restricted: 'Allowed only from some sources or interfaces', blocked: 'Blocked', bypass: 'Published by Docker, which bypasses ufw' }[l.fw] || l.fw)}</dd>` : ''}
       </dl>
-      ${(l.notes || []).map(n => `<div class="alert-li ${l.risk === 'crit' ? 'crit' : 'warn'}" style="cursor:default">${ic(l.risk === 'crit' ? 'alert' : 'info')}<span class="grow">${esc(n)}</span></div>`).join('')}
-      <div class="col" style="gap:14px;margin-top:12px">
-        <div class="field"><label for="inv-r">Why is it open?</label><input class="in" id="inv-r" maxlength="200" value="${esc(e.reason || '')}" placeholder="e.g. nginx reverse proxy for the photo site" aria-describedby="inv-r-err"><div class="hint err-t hide" id="inv-r-err" role="alert">Say why this port is open.</div></div>
-        <div class="field"><label id="inv-a-l">Who is it for?</label>
-          <div class="btn-group" id="inv-a" role="radiogroup" aria-labelledby="inv-a-l">${Object.entries(AUD).map(([k, v]) => `<button type="button" role="radio" aria-checked="${aud === k}" data-a="${k}" class="${aud === k ? 'on' : ''}">${v}</button>`).join('')}</div>
-          <div class="hint" id="inv-a-h">${aud ? '' : `Currently reachable from: <b>${ZONES.find(z => z.id === l.scope).t}</b>. If that's wider than intended, the report flags it.`}</div>
-          <div class="hint err-t hide" id="inv-a-err" role="alert">Pick who this port is for.</div></div>
-        <div class="field"><label for="inv-o">Owner <span class="mute">(optional)</span></label><input class="in" id="inv-o" maxlength="80" value="${esc(e.owner || '')}" placeholder="e.g. Ben / media stack"></div>
-        ${e.reason ? `<div><button type="button" class="btn sm ghost" id="inv-del">${ic('trash')}Forget this port</button></div>` : ''}
-      </div>`,
-    onOpen: el => {
-      $('#inv-a', el).onclick = ev => {
+      ${(l.notes || []).map(n => `<div class="alert-li ${l.risk === 'crit' ? 'crit' : 'warn'}" style="cursor:default">${ic('alert')}<span class="grow">${esc(n)}</span></div>`).join('')}
+      <div class="field"><label for="inv-r">Why is it open?</label><input class="in" id="inv-r" name="reason" maxlength="200" value="${esc(e.reason || '')}" placeholder="e.g. nginx reverse proxy for the photo site"></div>
+      <div class="field"><input type="hidden" name="audience" value="${esc(aud)}"><span class="flabel" id="inv-a-l">Who is it for?</span>
+        <div class="seg" id="inv-a" role="radiogroup" aria-labelledby="inv-a-l">${Object.entries(AUD).map(([k, v]) => `<button type="button" role="radio" aria-checked="${aud === k}" data-a="${k}" class="${aud === k ? 'on' : ''}">${v}</button>`).join('')}</div>
+        <div class="hint">Currently reachable from: <b>${zone}</b>. If that's wider than intended, the report flags it.</div></div>
+      <div class="field"><label for="inv-o">Owner <span class="mute">(optional)</span></label><input class="in" id="inv-o" name="owner" maxlength="80" value="${esc(e.owner || '')}" placeholder="e.g. Ben / media stack"></div>
+      ${e.reason ? `<div><button type="button" class="btn sm ghost" id="inv-del">${ic('trash')}Forget this port</button></div>` : ''}`,
+    onOpen: form => {
+      $('#inv-a', form).onclick = ev => {
         const b = ev.target.closest('[data-a]'); if (!b) return;
-        $$('#inv-a button', el).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
-        $('#inv-a-err', el).classList.add('hide');
+        $$('#inv-a button', form).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+        const h = form.querySelector('[name="audience"]'); h.value = b.dataset.a; h.dispatchEvent(new Event('input', { bubbles: true }));
       };
-      $('#inv-r', el).oninput = () => $('#inv-r-err', el).classList.add('hide');
-      const d = $('#inv-del', el);
+      const d = $('#inv-del', form);
       if (d) d.onclick = () => act(() => post('/api/report/inventory', { key }), 'Forgotten').then(() => { overlays[overlays.length - 1].close(); after && after(); }, () => { });
     },
-    onOk: async el => {
-      const reason = $('#inv-r', el).value.trim();
-      const a = $('#inv-a .on', el);
-      let bad = false;
-      if (!reason) { $('#inv-r-err', el).classList.remove('hide'); $('#inv-r', el).focus(); bad = true; }
-      if (!a) { $('#inv-a-err', el).classList.remove('hide'); bad = true; }
-      if (bad) return false;
-      await post('/api/report/inventory', { key, reason, audience: a.dataset.a, owner: $('#inv-o', el).value.trim() });
+    validate: f => {
+      const er = {};
+      if (!f('reason').value.trim()) er.reason = 'Say why this port is open.';
+      if (!f('audience').value) er.audience = 'Pick who this port is for.';
+      return er;
+    },
+    onOk: async f => {
+      await post('/api/report/inventory', { key, reason: f('reason').value.trim(), audience: f('audience').value, owner: f('owner').value.trim() });
       toast(`${key} recorded`);
       after && after();
     },
