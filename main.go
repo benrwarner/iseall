@@ -29,14 +29,18 @@ import (
 var version = "1.1.0"
 
 func main() {
-	addr := flag.String("addr", ":8765", "listen address")
+	addr := flag.String("addr", ":8765", `listen address; several may be comma-separated, and the host "tailscale" means this device's Tailscale IP (e.g. 127.0.0.1:8765,tailscale:8765)`)
 	cfgPath := flag.String("config", defaultConfigPath(), "config file path")
 	certFile := flag.String("cert", "", "TLS certificate (optional)")
 	keyFile := flag.String("key", "", "TLS key (optional)")
 	setPass := flag.Bool("passwd", false, "set the dashboard password and exit")
 	showVer := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
-	if _, p, err := net.SplitHostPort(*addr); err == nil {
+	addrs := splitAddrs(*addr)
+	if len(addrs) == 0 {
+		log.Fatal("-addr is empty")
+	}
+	if _, p, err := net.SplitHostPort(addrs[0]); err == nil {
 		if n, err := strconv.Atoi(p); err == nil {
 			listenPort = n // peers are probed for iseall on the same port
 		}
@@ -77,16 +81,12 @@ func main() {
 	mux.Handle("GET /", staticHandler())
 
 	srv := &http.Server{
-		Addr:              *addr,
 		Handler:           withHeaders(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	log.Printf("iseall %s listening on %s", version, *addr)
-	if *certFile != "" && *keyFile != "" {
-		log.Fatal(srv.ListenAndServeTLS(*certFile, *keyFile))
-	}
-	log.Fatal(srv.ListenAndServe())
+	log.Printf("iseall %s listening on %s", version, strings.Join(addrs, ", "))
+	serveAll(srv, addrs, *certFile, *keyFile)
 }
 
 func withHeaders(next http.Handler) http.Handler {

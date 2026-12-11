@@ -3,15 +3,18 @@
 #   sudo ./install.sh                 # picks the right binary from dist/ (or ./iseall)
 #   sudo ./install.sh --kiosk         # also opens the dashboard full-screen on the Pi's own display
 #   sudo ./install.sh --port 9000     # listen on another port
+#   sudo ./install.sh --tailnet       # reachable only from this machine and your Tailscale devices
 #   sudo ./install.sh --uninstall
 set -eu
 
 PORT=8765
 KIOSK=0
+TAILNET=0
 UNINSTALL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --kiosk) KIOSK=1 ;;
+    --tailnet) TAILNET=1 ;;
     --port) PORT="$2"; shift ;;
     --uninstall) UNINSTALL=1 ;;
     *) echo "unknown option: $1"; exit 1 ;;
@@ -52,14 +55,16 @@ BIN="dist/iseall-$ARCH"
 install -m 0755 "$BIN" /usr/local/bin/iseall.new && mv -f /usr/local/bin/iseall.new /usr/local/bin/iseall
 mkdir -p /etc/iseall && chmod 700 /etc/iseall
 
+ADDR=":$PORT"
+[ "$TAILNET" = 1 ] && ADDR="127.0.0.1:$PORT,tailscale:$PORT"   # never the LAN or the internet
 cat > /etc/systemd/system/iseall.service <<EOF
 [Unit]
 Description=iseall server dashboard
-After=network-online.target docker.service
+After=network-online.target docker.service tailscaled.service
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/iseall -addr :$PORT -config /etc/iseall/config.json
+ExecStart=/usr/local/bin/iseall -addr $ADDR -config /etc/iseall/config.json
 Restart=always
 RestartSec=3
 # Root is needed to see every process/socket and to manage services & containers.
@@ -100,6 +105,7 @@ EOF
 fi
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+[ "$TAILNET" = 1 ] && IP="$(tailscale ip -4 2>/dev/null | head -1)"
 echo
 echo "  ✓ iseall is running and starts on every boot."
 echo "  → open http://${IP:-<pi-ip>}:$PORT and create your password."
