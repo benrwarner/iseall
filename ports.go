@@ -56,9 +56,13 @@ type listener struct {
 	Ctr   string   `json:"ctr,omitempty"`
 	Unit  string   `json:"unit,omitempty"`
 	Svc   string   `json:"svc,omitempty"`
-	Scope string   `json:"scope"` // public | lan | local
+	Scope string   `json:"scope"` // public | lan | vpn | local
 	Conns int      `json:"conns"`
 	Web   *webInfo `json:"web,omitempty"`
+	Pub   bool     `json:"pub,omitempty"`  // published by Docker
+	FW    string   `json:"fw,omitempty"`   // open | restricted | blocked | bypass | "" (unknown)
+	Risk  string   `json:"risk,omitempty"` // crit | warn | ok | "" (local, unreviewed)
+	Notes []string `json:"notes,omitempty"`
 }
 
 type conn struct {
@@ -73,18 +77,36 @@ type conn struct {
 	In     bool   `json:"in"`
 }
 
+var (
+	_, tsV4, _ = net.ParseCIDR("100.64.0.0/10")
+	_, tsV6, _ = net.ParseCIDR("fd7a:115c:a1e0::/48")
+)
+
 func scopeOf(ip net.IP) string {
 	switch {
 	case ip.IsUnspecified():
 		return "public"
 	case ip.IsLoopback():
 		return "local"
+	case tsV4.Contains(ip) || tsV6.Contains(ip):
+		return "vpn"
 	default:
 		return "lan"
 	}
 }
 
+var scopeRank = map[string]int{"local": 0, "vpn": 1, "lan": 2, "public": 3}
+
 func handlePorts(w http.ResponseWriter, r *http.Request) {
+	listen, conns, states := portSnapshot()
+	fw := firewallState()
+	inv := rstore.inventory()
+	assessListeners(listen, fw, inv)
+	writeJSON(w, r, map[string]any{"listen": listen, "conns": conns, "states": states, "firewall": fw.summary(), "inventory": inv})
+}
+
+// portSnapshot reads every socket once and maps listeners to their process, container and unit.
+func portSnapshot() ([]listener, []conn, map[string]int) {
 	socks := readSockets()
 	want := map[string]bool{}
 	listenPorts := map[string]bool{}
@@ -146,7 +168,7 @@ func handlePorts(w http.ResponseWriter, r *http.Request) {
 			l.Addrs = append(l.Addrs, a)
 		}
 		// widest exposure wins
-		if sc := scopeOf(s.lip); sc == "public" || (sc == "lan" && l.Scope == "local") {
+		if sc := scopeOf(s.lip); scopeRank[sc] > scopeRank[l.Scope] {
 			l.Scope = sc
 		}
 	}
@@ -157,8 +179,11 @@ func handlePorts(w http.ResponseWriter, r *http.Request) {
 		if l.Proto == "tcp" {
 			l.Conns = estab[l.Port]
 		}
-		if c, ok := pubs[pk]; ok && l.Ctr == "" {
-			l.Ctr = c
+		if c, ok := pubs[pk]; ok {
+			l.Pub = true
+			if l.Ctr == "" {
+				l.Ctr = c
+			}
 		}
 		seenPort[pk] = true
 		out = append(out, *l)
@@ -170,7 +195,7 @@ func handlePorts(w http.ResponseWriter, r *http.Request) {
 		}
 		p, ps, _ := strings.Cut(k, ":")
 		n, _ := strconv.Atoi(ps)
-		out = append(out, listener{Proto: p, Port: n, Addrs: []string{"0.0.0.0"}, Proc: "docker (nat)", Ctr: c, Scope: "public", Svc: wellKnown[n]})
+		out = append(out, listener{Proto: p, Port: n, Addrs: []string{"0.0.0.0"}, Proc: "docker (nat)", Ctr: c, Scope: "public", Svc: wellKnown[n], Pub: true})
 	}
 	probeWeb(out)
 	sort.Slice(out, func(i, j int) bool {
@@ -188,7 +213,10 @@ func handlePorts(w http.ResponseWriter, r *http.Request) {
 			conns[i].Proc = pn[p]
 		}
 	}
-	writeJSON(w, r, map[string]any{"listen": out, "conns": conns, "states": states})
+	if conns == nil {
+		conns = []conn{}
+	}
+	return out, conns, states
 }
 
 func containsStr(s []string, v string) bool {

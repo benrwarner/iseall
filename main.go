@@ -56,6 +56,7 @@ func main() {
 	if err := loadConfig(*cfgPath); err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	rstore.load()
 	if *setPass {
 		runPasswd()
 		return

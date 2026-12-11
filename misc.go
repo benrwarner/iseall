@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/hex"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -177,51 +178,12 @@ func handleSecurity(w http.ResponseWriter, r *http.Request) {
 	}
 	res["sessions"] = sessions
 
-	// sshd activity, last 24h
-	cmd := exec.CommandContext(ctx, "journalctl", "--since", "-24h", "--no-pager", "-o", "short-unix", "_COMM=sshd", "_COMM=sshd-session")
-	fails, accepts := []attempt{}, []attempt{}
-	byIP := map[string]int{}
-	if stdout, err := cmd.StdoutPipe(); err == nil && cmd.Start() == nil {
-		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 64<<10), 1<<20)
-		for i := 0; sc.Scan() && i < 100000; i++ {
-			l := sc.Text()
-			tsS, _, _ := strings.Cut(l, " ")
-			tsF, _ := strconv.ParseFloat(tsS, 64)
-			ts := int64(tsF)
-			if m := reAccepted.FindStringSubmatch(l); m != nil {
-				accepts = append(accepts, attempt{TS: ts, User: m[2], IP: m[3], OK: true, How: m[1]})
-			} else if m := reFailed.FindStringSubmatch(l); m != nil {
-				fails = append(fails, attempt{TS: ts, User: m[1], IP: m[2]})
-				byIP[m[2]]++
-			} else if m := reInvalid.FindStringSubmatch(l); m != nil {
-				fails = append(fails, attempt{TS: ts, User: m[1], IP: m[2]})
-				byIP[m[2]]++
-			}
-		}
-		cmd.Wait()
-	}
-	top := []ipCount{}
-	total := 0
-	for ip, n := range byIP {
-		top = append(top, ipCount{ip, n})
-		total += n
-	}
-	sort.Slice(top, func(i, j int) bool { return top[i].N > top[j].N })
-	if len(top) > 10 {
-		top = top[:10]
-	}
-	if len(fails) > 50 {
-		fails = fails[len(fails)-50:]
-	}
-	if len(accepts) > 20 {
-		accepts = accepts[len(accepts)-20:]
-	}
-	res["failIPs"] = len(byIP)
-	res["failTotal"] = total
-	res["fails"] = fails
-	res["accepts"] = accepts
-	res["topIPs"] = top
+	act := readSSHActivity(ctx, "-24h")
+	res["failIPs"] = act.FailIPs
+	res["failTotal"] = act.FailTotal
+	res["fails"] = act.Fails
+	res["accepts"] = act.Accepts
+	res["topIPs"] = act.TopIPs
 
 	fw := "not detected"
 	if p, err := exec.LookPath("ufw"); err == nil {
@@ -254,12 +216,76 @@ func handleSecurity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, res)
 }
 
-func handleUpdates(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
+type sshActivity struct {
+	Fails     []attempt
+	Accepts   []attempt
+	TopIPs    []ipCount
+	FailIPs   int
+	FailTotal int
+	OK        bool // the journal could be read
+	// failThenOK lists IPs that failed several times and then logged in: a classic brute-force success
+	FailThenOK []string
+}
+
+// readSSHActivity parses sshd's journal entries since `since` (journalctl syntax, e.g. "-24h").
+func readSSHActivity(ctx context.Context, since string) sshActivity {
+	cmd := exec.CommandContext(ctx, "journalctl", "--since", since, "--no-pager", "-o", "short-unix", "_COMM=sshd", "_COMM=sshd-session")
+	a := sshActivity{Fails: []attempt{}, Accepts: []attempt{}, TopIPs: []ipCount{}}
+	byIP := map[string]int{}
+	var flagged = map[string]bool{}
+	if stdout, err := cmd.StdoutPipe(); err == nil && cmd.Start() == nil {
+		a.OK = true
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 64<<10), 1<<20)
+		for i := 0; sc.Scan() && i < 100000; i++ {
+			l := sc.Text()
+			tsS, _, _ := strings.Cut(l, " ")
+			tsF, _ := strconv.ParseFloat(tsS, 64)
+			ts := int64(tsF)
+			if m := reAccepted.FindStringSubmatch(l); m != nil {
+				a.Accepts = append(a.Accepts, attempt{TS: ts, User: m[2], IP: m[3], OK: true, How: m[1]})
+				if byIP[m[3]] >= 5 && !flagged[m[3]] {
+					flagged[m[3]] = true
+					a.FailThenOK = append(a.FailThenOK, fmt.Sprintf("%s: %d failures, then %s logged in as %s", m[3], byIP[m[3]], m[1], m[2]))
+				}
+			} else if m := reFailed.FindStringSubmatch(l); m != nil {
+				a.Fails = append(a.Fails, attempt{TS: ts, User: m[1], IP: m[2]})
+				byIP[m[2]]++
+			} else if m := reInvalid.FindStringSubmatch(l); m != nil {
+				a.Fails = append(a.Fails, attempt{TS: ts, User: m[1], IP: m[2]})
+				byIP[m[2]]++
+			}
+		}
+		cmd.Wait()
+	}
+	for ip, n := range byIP {
+		a.TopIPs = append(a.TopIPs, ipCount{ip, n})
+		a.FailTotal += n
+	}
+	a.FailIPs = len(byIP)
+	sort.Slice(a.TopIPs, func(i, j int) bool { return a.TopIPs[i].N > a.TopIPs[j].N })
+	if len(a.TopIPs) > 10 {
+		a.TopIPs = a.TopIPs[:10]
+	}
+	if len(a.Fails) > 50 {
+		a.Fails = a.Fails[len(a.Fails)-50:]
+	}
+	if len(a.Accepts) > 20 {
+		a.Accepts = a.Accepts[len(a.Accepts)-20:]
+	}
+	return a
+}
+
+type aptState struct {
+	Supported      bool             `json:"supported"`
+	Packages       []map[string]any `json:"packages"`
+	ListsAge       int64            `json:"listsAge"`
+	RebootRequired bool             `json:"rebootRequired"`
+}
+
+func readApt(ctx context.Context) aptState {
 	if _, err := exec.LookPath("apt"); err != nil {
-		writeJSON(w, r, map[string]any{"supported": false})
-		return
+		return aptState{}
 	}
 	out, _ := exec.CommandContext(ctx, "apt", "list", "--upgradable").Output()
 	pk := []map[string]any{}
@@ -282,7 +308,13 @@ func handleUpdates(w http.ResponseWriter, r *http.Request) {
 		listsAge = int64(time.Since(st.ModTime()).Seconds())
 	}
 	_, rb := os.Stat("/var/run/reboot-required")
-	writeJSON(w, r, map[string]any{"supported": true, "packages": pk, "listsAge": listsAge, "rebootRequired": rb == nil})
+	return aptState{Supported: true, Packages: pk, ListsAge: listsAge, RebootRequired: rb == nil}
+}
+
+func handleUpdates(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	writeJSON(w, r, readApt(ctx))
 }
 
 func handlePower(w http.ResponseWriter, r *http.Request) {

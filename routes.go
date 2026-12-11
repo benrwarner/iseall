@@ -57,4 +57,11 @@ func registerRoutes(mux *http.ServeMux, h *hub) {
 	a("GET /api/updates", handleUpdates)
 	a("POST /api/power", handlePower)
 	a("GET /api/term", handleTerm)
+
+	a("GET /api/report", handleReport)
+	a("GET /api/report/r/{id}", handleReportGet)
+	a("POST /api/report/run", handleReportRun)
+	a("POST /api/report/inventory", handleInventory)
+	a("POST /api/report/attest", handleAttest)
+	a("POST /api/report/changes", handleChangeLog)
 }

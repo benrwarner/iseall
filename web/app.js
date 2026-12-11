@@ -95,6 +95,8 @@ const IC = {
   chev: '<path d="m11 17-5-5 5-5M18 17l-5-5 5-5"/>',
   server: '<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/>',
   pkg: '<path d="m7.5 4.3 9 5.2M21 8v8l-9 5-9-5V8l9-5z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/>',
+  report: '<rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 2h6v4H9z"/><path d="m9 14 2 2 4-4"/>',
+  map: '<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
 };
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${IC[n] || ''}</svg>`;
 
@@ -558,6 +560,7 @@ const PAGES = [
   { id: 'logs', linux: 1, t: 'Logs', i: 'list', sec: 'Tools', k: 'l' },
   { id: 'terminal', t: 'Terminal', i: 'term', k: 't' },
   { id: 'security', linux: 1, t: 'Security', i: 'shield', k: 'y' },
+  { id: 'report', t: 'Report', i: 'report', k: 'r' },
   { id: 'settings', t: 'Settings', i: 'gear', k: 'c' },
 ];
 const P = {};
@@ -1774,21 +1777,24 @@ function appForm(a, done) {
 
 P.ports = {
   every: 5000,
-  mount(el) {
+  mount(el, q) {
     this.el = el;
-    this.tab = 'listen'; this.q = ''; this.f = 'all'; this.d = null;
+    this.tab = q.get('tab') || 'map'; this.q = ''; this.f = 'all'; this.d = null;
     el.innerHTML = `
       <div class="summary" id="pt-sum">${'<div class="card"><div class="skel"></div><div class="skel"></div></div>'.repeat(5)}</div>
-      <div class="tabs" id="pt-tabs"><button data-t="listen" class="on">${ic('plug')}Listening</button><button data-t="conns">${ic('link')}Connections</button></div>
-      <div class="toolbar">
+      <div class="tabs" id="pt-tabs">${[['map', 'map', 'Map'], ['listen', 'plug', 'Listening'], ['conns', 'link', 'Connections']].map(([k, i, t]) => `<button data-t="${k}" class="${this.tab === k ? 'on' : ''}">${ic(i)}${t}</button>`).join('')}</div>
+      <div class="toolbar ${this.tab === 'listen' || this.tab === 'conns' ? '' : 'hide'}" id="pt-tb">
         <div class="search">${ic('search')}<input class="in" id="pt-q" placeholder="Port, process, container…  ( / )"></div>
-        <div class="btn-group" id="pt-f"><button data-f="all" class="on">All</button><button data-f="public">Exposed</button><button data-f="local">Local only</button><button data-f="web">Web UIs</button><button data-f="tcp">TCP</button><button data-f="udp">UDP</button></div>
+        <div class="btn-group ${this.tab === 'listen' ? '' : 'hide'}" id="pt-f"><button data-f="all" class="on">All</button><button data-f="public">Exposed</button><button data-f="local">Local only</button><button data-f="web">Web UIs</button><button data-f="tcp">TCP</button><button data-f="udp">UDP</button></div>
       </div>
       <div id="pt-b"></div>`;
-    $('#pt-tabs', el).onclick = e => { const b = e.target.closest('[data-t]'); if (!b) return; this.tab = b.dataset.t; $$('#pt-tabs button').forEach(x => x.classList.toggle('on', x === b)); $('#pt-f').classList.toggle('hide', this.tab !== 'listen'); this.render(); };
+    $('#pt-tabs', el).onclick = e => { const b = e.target.closest('[data-t]'); if (!b) return; this.tab = b.dataset.t; $$('#pt-tabs button').forEach(x => x.classList.toggle('on', x === b)); $('#pt-f').classList.toggle('hide', this.tab !== 'listen'); $('#pt-tb').classList.toggle('hide', this.tab === 'map'); this.render(); };
     $('#pt-f', el).onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; this.f = b.dataset.f; $$('#pt-f button').forEach(x => x.classList.toggle('on', x === b)); this.render(); };
     $('#pt-q', el).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.render(); }, 120);
     $('#pt-b', el).onclick = e => {
+      const n = e.target.closest('[data-port]');
+      if (n && this.d) { const l = this.d.listen.find(x => x.proto + '/' + x.port === n.dataset.port); if (l) portInventory(l, this.d.inventory, () => this.poll()); return; }
+      if (e.target.closest('[data-go]')) return navigate('report');
       const p = e.target.closest('[data-pid]');
       if (p) procDrawer({ pid: +p.dataset.pid, name: p.dataset.name });
     };
@@ -1809,7 +1815,11 @@ P.ports = {
     ].map(([l, v, s, c]) => `<div class="card"><div class="label">${l}</div><div class="big ${c}">${v}</div><div class="label">${s}</div></div>`).join('');
     const q = this.q;
     const host = location.hostname;
-    if (this.tab === 'listen') {
+    if (this.tab === 'map') {
+      if (overlays.length) return; // don't redraw under an open inventory editor
+      $('#pt-b').innerHTML = `<div class="card">${portMapHTML(L, d.firewall, d.inventory)}
+        <div class="row wrap mt" style="font-size:12.5px"><span class="mute grow">Click a port to record why it's open and who it's for. Reports then flag anything bound wider than intended.</span><button class="btn sm" data-go="report">${ic('report')}Run a security report</button></div></div>`;
+    } else if (this.tab === 'listen') {
       let list = L;
       if (this.f === 'public') list = list.filter(l => l.scope === 'public');
       if (this.f === 'local') list = list.filter(l => l.scope === 'local');
@@ -1817,7 +1827,7 @@ P.ports = {
       if (this.f === 'tcp' || this.f === 'udp') list = list.filter(l => l.proto === this.f);
       if (q) list = list.filter(l => `${l.port} ${l.proc} ${l.ctr || ''} ${l.unit || ''} ${l.svc || ''} ${(l.web || {}).title || ''}`.toLowerCase().includes(q));
       $('#pt-b').innerHTML = list.length ? `<div class="ports">${list.map(l => {
-        const scope = l.scope === 'public' ? `<span class="badge warn" title="Reachable from the network">${ic('globe')}exposed</span>` : l.scope === 'lan' ? `<span class="badge info">${esc(l.addrs[0])}</span>` : `<span class="badge ok">${ic('lock')}local</span>`;
+        const scope = l.scope === 'public' ? `<span class="badge warn" title="Reachable from the network">${ic('globe')}exposed</span>` : l.scope === 'lan' ? `<span class="badge info">${esc(l.addrs[0])}</span>` : l.scope === 'vpn' ? `<span class="badge vio" title="Tailscale address">${ic('mesh')}${esc(l.addrs[0])}</span>` : `<span class="badge ok">${ic('lock')}local</span>`;
         const url = l.web && l.scope !== 'local' ? `${l.web.scheme}://${host}:${l.port}/` : null;
         return `<div class="card port">
           <div class="pn"><span>${l.port}</span><small>${l.proto}${l.svc ? ' · ' + esc(l.svc) : ''}</small></div>
@@ -2645,6 +2655,342 @@ P.security = {
     el.innerHTML = `<div class="row wrap" style="margin-bottom:10px"><span class="big" style="color:var(--text)">${u.packages.length}</span><span>upgradable</span>${sec ? `<span class="badge crit">${sec} security</span>` : ''}${u.rebootRequired ? '<span class="badge warn">reboot required</span>' : ''}</div>
       <div style="font-size:12px;margin-bottom:8px">Package lists refreshed ${fmtDur(u.listsAge)} ago. Run <span class="mono">sudo apt update &amp;&amp; sudo apt upgrade</span> in the terminal to apply.</div>
       <div style="max-height:220px;overflow:auto">${u.packages.map(p => `<div class="li" style="padding:5px 0"><span class="mono grow" style="color:var(--text)">${esc(p.name)}</span>${p.security ? '<span class="badge crit">security</span>' : ''}<span class="mono" style="font-size:11.5px">${esc(p.version || '')}</span></div>`).join('')}</div>`;
+  },
+};
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  port exposure map (Ports → Map, and inside each report)
+// ═══════════════════════════════════════════════════════════════════════════
+
+const ZONES = [
+  { id: 'public', t: 'Every interface', sub: '0.0.0.0 / [::] · LAN, and the internet if a port is forwarded', i: 'globe' },
+  { id: 'lan', t: 'LAN only', sub: 'Bound to a private address', i: 'wifi' },
+  { id: 'vpn', t: 'Tailnet only', sub: '100.x Tailscale address', i: 'mesh' },
+  { id: 'local', t: 'This machine', sub: '127.0.0.1 · nothing else can connect', i: 'lock' },
+];
+const AUD = { local: 'This machine', vpn: 'Tailnet', lan: 'LAN', public: 'Public' };
+const FWL = {
+  open: ['warn', 'firewall: open'], restricted: ['info', 'firewall: some sources'], blocked: ['ok', 'firewall: blocked'],
+  bypass: ['crit', 'bypasses ufw'],
+};
+const fwName = fw => !fw ? 'unknown' : fw.kind === 'unknown' ? 'unknown (needs root)' : fw.kind === 'none' ? 'No host firewall' : fw.kind === 'macos' ? `macOS firewall ${fw.active ? 'on' : 'off'}` : `${fw.kind}${fw.active ? '' : ' (inactive)'}${fw.defaultIn ? ' · default ' + fw.defaultIn : ''}`;
+
+function portMapHTML(listen, fw, inv, { compact = false } = {}) {
+  inv = inv || {};
+  const fwOk = fw && fw.active && /deny|reject|drop/.test(fw.defaultIn || '');
+  const pubN = listen.filter(l => l.scope === 'public').length;
+  const counts = { crit: 0, warn: 0, unrev: 0 };
+  const unrev = l => (l.notes || []).some(n => n.startsWith('No recorded'));
+  const ephem = l => (l.notes || []).some(n => n.startsWith('Ephemeral'));
+  listen.forEach(l => { if (l.risk === 'crit') counts.crit++; else if (l.risk === 'warn') counts.warn++; if (unrev(l)) counts.unrev++; });
+  const flow = `<div class="pm-flow" role="list" aria-label="Path from the internet to this machine">
+    <div class="pm-hop" role="listitem">${ic('globe')}<div><b>Internet</b><small>anyone</small></div></div>
+    <span class="pm-arrow" aria-hidden="true"></span>
+    <div class="pm-hop dash" role="listitem" title="iseall can't see your router or cloud firewall">${ic('server')}<div><b>Router / cloud firewall</b><small>check port-forwards yourself</small></div></div>
+    <span class="pm-arrow" aria-hidden="true"></span>
+    <div class="pm-hop ${!fw || fw.kind === 'unknown' ? 'dash' : fwOk ? 'ok' : fw.kind === 'none' || !fw.active ? 'crit' : 'warn'}" role="listitem">${ic('shield')}<div><b>Host firewall</b><small>${esc(fwName(fw))}</small></div></div>
+    <span class="pm-arrow" aria-hidden="true"></span>
+    <div class="pm-hop acc" role="listitem">${ic('cpu')}<div><b>${esc(S.info ? S.info.hostname : 'This host')}</b><small>${plural(listen.length, 'listener')} · ${pubN} on every interface</small></div></div>
+  </div>`;
+  const zones = ZONES.map(z => {
+    const all = listen.filter(l => l.scope === z.id);
+    const eph = all.filter(ephem);
+    const ls = all.filter(l => !ephem(l)).sort((a, b) => ({ crit: 0, warn: 1, ok: 2 }[a.risk] ?? 3) - ({ crit: 0, warn: 1, ok: 2 }[b.risk] ?? 3) || a.port - b.port);
+    return `<section class="pm-zone z-${z.id}" aria-label="${z.t}">
+      <header><span class="zi">${ic(z.i)}</span><div class="grow"><h4>${z.t} <span class="cnt">${all.length}</span></h4><small>${z.sub}</small></div></header>
+      <div class="pm-nodes">${ls.map(l => {
+        const key = l.proto + '/' + l.port;
+        const e = inv[key];
+        const fwb = FWL[l.fw];
+        const who = l.ctr || l.proc || 'unknown owner';
+        const tip = (l.notes || []).join(' · ');
+        return `<button class="pnode r-${l.risk || 'none'}${l.fw === 'blocked' ? ' muted' : ''}" data-port="${esc(key)}" title="${esc(tip || 'Record why this port is open')}">
+          <span class="pp"><b>${l.port}</b><small>${l.proto}</small></span>
+          <span class="pmeta"><span class="pw trunc">${esc(l.svc || (l.web && l.web.title) || who)}</span>
+            <span class="ps trunc">${l.svc || (l.web && l.web.title) ? esc(who) : esc(l.addrs.slice(0, 2).join(' '))}</span>
+            ${compact ? '' : `<span class="pb">${fwb && z.id !== 'local' ? `<span class="badge ${fwb[0]}">${fwb[1]}</span>` : ''}${e ? `<span class="badge mute" title="${esc(e.reason)}">${ic('check')}${AUD[e.audience]}</span>` : unrev(l) ? '<span class="badge warn">unreviewed</span>' : ''}</span>`}
+          </span>
+          <span class="pdot" aria-label="${l.risk === 'crit' ? 'dangerous' : l.risk === 'warn' ? 'needs attention' : l.risk === 'ok' ? 'ok' : 'local'}"></span>
+        </button>`;
+      }).join('')}${eph.length ? `<div class="pm-eph" title="${esc(eph.map(l => `${l.port}/${l.proto} ${l.proc || ''}`).join('\n'))}">${ic('activity')}<span><b>${plural(eph.length, 'ephemeral UDP socket')}</b><small>${esc([...new Set(eph.map(l => l.proc || 'unknown'))].join(', '))} · random client ports, usually harmless</small></span></div>` : ''}${!all.length ? `<div class="pm-empty">Nothing here</div>` : ''}</div>
+    </section>`;
+  }).join('');
+  return `<div class="pmap">${flow}
+    <div class="pm-zones">${zones}</div>
+    <div class="pm-legend"><span><i class="lg crit"></i>${counts.crit} dangerous</span><span><i class="lg warn"></i>${counts.warn} need attention</span><span><i class="lg ok"></i>reviewed &amp; fine</span><span><i class="lg none"></i>local only</span>${counts.unrev ? `<span class="mute">· ${counts.unrev} network port${counts.unrev === 1 ? '' : 's'} not yet reviewed: click one to record why it's open</span>` : ''}</div>
+  </div>`;
+}
+
+// inventory editor: the golden rule is "every open port needs a reason, an owner and an intended audience"
+function portInventory(l, inv, after) {
+  const key = l.proto + '/' + l.port;
+  const e = (inv || {})[key] || {};
+  const suggest = l.scope === 'public' ? 'public' : l.scope;
+  const aud = e.audience || '';
+  modal({
+    title: `${l.port}/${l.proto}${l.svc ? ' · ' + esc(l.svc) : ''}`, ok: 'Save', wide: true,
+    body: `<dl class="kvs" style="margin-bottom:14px">
+        <dt>Process</dt><dd>${esc(l.proc || 'unknown')}${l.pid ? ` <span class="mono dim">pid ${l.pid}</span>` : ''}</dd>
+        ${l.ctr ? `<dt>Container</dt><dd>${esc(l.ctr)}</dd>` : ''}${l.unit ? `<dt>Service</dt><dd>${esc(l.unit)}</dd>` : ''}
+        <dt>Bound to</dt><dd class="mono">${l.addrs.map(esc).join('  ')} <span class="badge mute">${ZONES.find(z => z.id === l.scope).t}</span></dd>
+        ${l.fw ? `<dt>Firewall</dt><dd>${esc({ open: 'Allowed from anywhere', restricted: 'Allowed only from some sources or interfaces', blocked: 'Blocked', bypass: 'Published by Docker, which bypasses ufw' }[l.fw] || l.fw)}</dd>` : ''}
+      </dl>
+      ${(l.notes || []).map(n => `<div class="alert-li ${l.risk === 'crit' ? 'crit' : 'warn'}" style="cursor:default">${ic(l.risk === 'crit' ? 'alert' : 'info')}<span class="grow">${esc(n)}</span></div>`).join('')}
+      <div class="col" style="gap:14px;margin-top:12px">
+        <div class="field"><label for="inv-r">Why is it open?</label><input class="in" id="inv-r" maxlength="200" value="${esc(e.reason || '')}" placeholder="e.g. nginx reverse proxy for the photo site" aria-describedby="inv-r-err"><div class="hint err-t hide" id="inv-r-err" role="alert">Say why this port is open.</div></div>
+        <div class="field"><label id="inv-a-l">Who is it for?</label>
+          <div class="btn-group" id="inv-a" role="radiogroup" aria-labelledby="inv-a-l">${Object.entries(AUD).map(([k, v]) => `<button type="button" role="radio" aria-checked="${aud === k}" data-a="${k}" class="${aud === k ? 'on' : ''}">${v}</button>`).join('')}</div>
+          <div class="hint" id="inv-a-h">${aud ? '' : `Currently reachable from: <b>${ZONES.find(z => z.id === l.scope).t}</b>. If that's wider than intended, the report flags it.`}</div>
+          <div class="hint err-t hide" id="inv-a-err" role="alert">Pick who this port is for.</div></div>
+        <div class="field"><label for="inv-o">Owner <span class="mute">(optional)</span></label><input class="in" id="inv-o" maxlength="80" value="${esc(e.owner || '')}" placeholder="e.g. Ben / media stack"></div>
+        ${e.reason ? `<div><button type="button" class="btn sm ghost" id="inv-del">${ic('trash')}Forget this port</button></div>` : ''}
+      </div>`,
+    onOpen: el => {
+      $('#inv-a', el).onclick = ev => {
+        const b = ev.target.closest('[data-a]'); if (!b) return;
+        $$('#inv-a button', el).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+        $('#inv-a-err', el).classList.add('hide');
+      };
+      $('#inv-r', el).oninput = () => $('#inv-r-err', el).classList.add('hide');
+      const d = $('#inv-del', el);
+      if (d) d.onclick = () => act(() => post('/api/report/inventory', { key }), 'Forgotten').then(() => { overlays[overlays.length - 1].close(); after && after(); }, () => { });
+    },
+    onOk: async el => {
+      const reason = $('#inv-r', el).value.trim();
+      const a = $('#inv-a .on', el);
+      let bad = false;
+      if (!reason) { $('#inv-r-err', el).classList.remove('hide'); $('#inv-r', el).focus(); bad = true; }
+      if (!a) { $('#inv-a-err', el).classList.remove('hide'); bad = true; }
+      if (bad) return false;
+      await post('/api/report/inventory', { key, reason, audience: a.dataset.a, owner: $('#inv-o', el).value.trim() });
+      toast(`${key} recorded`);
+      after && after();
+    },
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  page: report
+// ═══════════════════════════════════════════════════════════════════════════
+
+const RSEC = {
+  changes: ['Δ', 'Changes since last report'], identity: ['0', 'Identify the box'], access: ['1', 'Who has access?'], ssh: ['2', 'SSH hardening'],
+  running: ['3', 'What is running?'], ports: ['4', 'Open ports: internal view'], external: ['5', 'Open ports: external view'],
+  firewall: ['6', 'Firewall & exposure layers'], docker: ['7', 'Docker & containers'], updates: ['8', 'Updates & neglect'],
+  cron: ['9', 'Cron, timers & persistence'], mac: ['10', 'SELinux / AppArmor'], logs: ['11', 'Logs & monitoring'],
+  files: ['12', 'Filesystem & secret hygiene'], web: ['13', 'Web, TLS & reverse proxy'], backups: ['14', 'Backups & recovery'],
+  manual: ['✓', 'Things only you can confirm'],
+};
+const RMODES = [
+  { id: 'initial', t: 'Initial audit', d: 'Every section of the checklist. Run once per box and after big changes.', every: 0 },
+  { id: 'daily', t: 'Daily', d: 'Logins, new listeners, failed units, errors, disk.', every: 864e5 },
+  { id: 'weekly', t: 'Weekly', d: 'Updates, ports vs inventory, timers & cron, containers, backups.', every: 7 * 864e5 },
+  { id: 'monthly', t: 'Monthly', d: 'External scan, users, keys & sudo, firewall, TLS, auth logs.', every: 31 * 864e5 },
+  { id: 'quarterly', t: 'Quarterly', d: 'Full-port scan, SUID & secrets, AppArmor, EOL, recovery.', every: 92 * 864e5 },
+];
+const RST = { fail: ['crit', 'alert', 'Fail'], warn: ['warn', 'info', 'Warn'], pass: ['ok', 'okc', 'Pass'], info: ['info', 'info', 'Info'], manual: ['vio', 'user', 'To confirm'], skip: ['mute', 'x', 'Skipped'] };
+const RORDER = { fail: 0, warn: 1, manual: 2, info: 3, pass: 4, skip: 5 };
+
+P.report = {
+  mount(el, q) {
+    this.el = el; this.d = null; this.rep = null; this.f = 'problems'; this.mode = store.get('rmode', 'initial'); this.open = new Set(); this.closed = new Set(); this.wasRunning = false;
+    el.innerHTML = `<div id="rp-run" class="card"><div class="skel"></div><div class="skel"></div></div><div id="rp-b" class="mt"></div>`;
+    el.addEventListener('click', e => this.click(e));
+    el.addEventListener('change', e => this.change(e));
+    this.load().catch(e => { $('#rp-run').innerHTML = `<div class="empty">${ic('alert')}<b>Couldn't load reports</b>${esc(e.message)}</div>`; });
+  },
+  unmount() { clearTimeout(this.t); },
+  async load() {
+    const d = await api('/api/report');
+    if (pageId !== 'report') return;
+    this.d = d;
+    if (!this.rep || (d.latest && this.rep.id !== d.latest.id && this.wasRunning)) this.rep = d.latest;
+    this.renderRun();
+    this.renderReport();
+    clearTimeout(this.t);
+    if (d.job.running) { this.wasRunning = true; this.t = setTimeout(() => this.load().catch(() => { }), 1200); }
+    else if (this.wasRunning) {
+      this.wasRunning = false;
+      if (d.job.error) toast(d.job.error, 'crit', 8000);
+      else if (d.latest) { this.rep = d.latest; this.renderReport(); toast(`Report finished: ${d.latest.counts.fail || 0} failing, ${d.latest.counts.warn || 0} warnings`, d.latest.counts.fail ? 'crit' : 'ok'); }
+    }
+  },
+  lastRun(mode) { const r = (this.d.reports || []).find(x => x.mode === mode); return r ? r.finished * 1000 : 0; },
+  renderRun() {
+    const d = this.d, j = d.job;
+    const due = m => { const last = this.lastRun(m.id); if (!last) return m.id === 'initial' ? ['warn', 'never run'] : ['mute', 'not run yet']; if (!m.every) return ['ok', 'done ' + ago(last / 1000)]; return Date.now() - last > m.every ? ['warn', 'due · ' + ago(last / 1000)] : ['ok', ago(last / 1000)]; };
+    const needsTarget = ['initial', 'monthly', 'quarterly'].includes(this.mode);
+    const prog = j.running ? `<div class="rp-prog" role="status" aria-live="polite"><div class="row"><span class="spin"></span><b>Running ${esc((RMODES.find(m => m.id === j.mode) || {}).t || j.mode)} checks…</b><span class="mute">${j.done.length}/${j.total} sections · ${fmtDur(Date.now() / 1000 - j.started)}</span></div>
+      ${bar(j.done.length / j.total * 100, '', 'mt')}<div class="chips mt">${j.done.map(k => `<span class="chip">${ic('check', 'ok-t')}${esc(RSEC[k][1])}</span>`).join('')}</div></div>` : '';
+    $('#rp-run').innerHTML = `
+      <div class="card-h"><h3>${ic('report')} Run a check</h3><div class="r mute" style="font-size:12px">Read-only: nothing on the system is changed</div></div>
+      <div class="rp-modes" role="radiogroup" aria-label="Routine">${RMODES.map(m => { const [c, t] = due(m); return `<button class="rp-mode${m.id === this.mode ? ' on' : ''}" role="radio" aria-checked="${m.id === this.mode}" data-mode="${m.id}" ${j.running ? 'disabled' : ''}>
+        <b>${m.t}</b><span>${m.d}</span><span class="badge ${c}">${t}</span></button>`; }).join('')}</div>
+      <div class="rp-go">
+        <div class="field grow ${needsTarget ? '' : 'hide'}" id="rp-tf"><label for="rp-target">Domain or public IP to scan from here <span class="mute">(optional)</span></label>
+          <input class="in mono" id="rp-target" list="rp-dl" placeholder="example.com or 203.0.113.7" value="${esc(store.get('rtarget', d.target || ''))}" autocomplete="off" aria-describedby="rp-t-err" ${j.running ? 'disabled' : ''}>
+          <datalist id="rp-dl"></datalist>
+          <label class="check" style="margin-top:4px"><input type="checkbox" id="rp-auth" ${j.running ? 'disabled' : ''}><span>I own this target or am authorized to scan it</span></label>
+          <div class="hint err-t hide" id="rp-t-err" role="alert"></div></div>
+        <div class="${needsTarget ? '' : 'grow'}"></div>
+        <button class="btn pri" id="rp-go" ${j.running ? 'disabled' : ''}>${ic('play')}Run ${esc(RMODES.find(m => m.id === this.mode).t.toLowerCase())}</button>
+      </div>${prog}`;
+    if (needsTarget && !this.dl) {
+      this.dl = true;
+      api('/api/nginx').then(n => { const dl = $('#rp-dl'); if (dl && n && n.sites) dl.innerHTML = [...new Set(n.sites.flatMap(ngxDomains))].map(x => `<option value="${esc(x)}">`).join(''); }).catch(() => { });
+    }
+  },
+  async run() {
+    const tEl = $('#rp-target'), err = $('#rp-t-err');
+    const needsTarget = ['initial', 'monthly', 'quarterly'].includes(this.mode);
+    const target = needsTarget && tEl ? tEl.value.trim() : '';
+    if (target) {
+      if (!/^[a-zA-Z0-9.:\-\[\]\/]+$/.test(target)) { err.textContent = 'Use a hostname or IP address, e.g. example.com'; err.classList.remove('hide'); tEl.focus(); return; }
+      if (!$('#rp-auth').checked) { err.textContent = 'Only scan servers you own or are authorized to test. Tick the box to confirm.'; err.classList.remove('hide'); $('#rp-auth').focus(); return; }
+      store.set('rtarget', target);
+    }
+    try { await act(() => post('/api/report/run', { mode: this.mode, target, authorized: !!target })); } catch { return; }
+    this.wasRunning = true;
+    this.load().catch(() => { });
+  },
+  click(e) {
+    const t = e.target;
+    let b;
+    if ((b = t.closest('[data-mode]')) && !b.disabled) { this.mode = b.dataset.mode; store.set('rmode', this.mode); this.renderRun(); return; }
+    if (t.closest('#rp-go')) return this.run();
+    if ((b = t.closest('[data-rf]'))) { this.f = b.dataset.rf; this.renderReport(); return; }
+    if ((b = t.closest('[data-sec]'))) {
+      const s = b.dataset.sec, sec = b.parentElement, now = !sec.classList.contains('open');
+      if (now) { this.open.add(s); this.closed.delete(s); } else { this.open.delete(s); this.closed.add(s); }
+      sec.classList.toggle('open', now); b.setAttribute('aria-expanded', now); return;
+    }
+    if ((b = t.closest('[data-copy]'))) { copyText(b.dataset.copy); return; }
+    if ((b = t.closest('[data-port]'))) { const l = (this.rep.ports || []).find(x => x.proto + '/' + x.port === b.dataset.port); if (l) portInventory(l, this.d.inventory, () => this.load()); return; }
+    if (t.closest('#rp-md')) return this.exportMD();
+    if (t.closest('#rp-cl-add')) return this.addChange();
+    if ((b = t.closest('[data-cl-del]'))) { act(() => post('/api/report/changes', { delete: +b.dataset.clDel }), 'Removed').then(() => this.load(), () => { }); return; }
+    if ((b = t.closest('[data-go]'))) navigate(b.dataset.go);
+  },
+  async change(e) {
+    const t = e.target;
+    if (t.id === 'rp-hist') {
+      try { this.rep = await api('/api/report/r/' + encodeURIComponent(t.value)); this.renderReport(); } catch (x) { toast(x.message, 'crit'); }
+    } else if (t.dataset.attest) {
+      const id = t.dataset.attest;
+      try { await act(() => post('/api/report/attest', { id, done: t.checked }), t.checked ? 'Marked as confirmed' : 'Cleared'); this.d.attest = this.d.attest || {}; if (t.checked) this.d.attest[id] = Date.now() / 1000; else delete this.d.attest[id]; this.renderReport(); } catch { t.checked = !t.checked; }
+    }
+  },
+  // manual items reflect confirmations made after the report ran
+  checks() {
+    const r = this.rep, att = this.d.attest || {};
+    const every = (RMODES.find(m => m.id === r.mode) || {}).every || 0;
+    return r.checks.map(c => {
+      if (c.sec !== 'manual') return c;
+      const at = att[c.id];
+      const fresh = at && (!every || Date.now() - at * 1000 < every);
+      return { ...c, at, status: fresh ? 'pass' : 'manual' };
+    });
+  },
+  renderReport() {
+    const host = $('#rp-b');
+    if (!host) return;
+    const r = this.rep;
+    if (!r) {
+      host.innerHTML = `<div class="card empty">${ic('report')}<b>No reports yet</b>Pick a routine above and run it. Start with the <b>Initial audit</b>: it covers every section of the checklist (identity, access, SSH, services, ports, firewall, containers, updates, cron, AppArmor, logs, files, TLS and backups).</div>`;
+      return;
+    }
+    const cs = this.checks();
+    const n = { fail: 0, warn: 0, pass: 0, info: 0, manual: 0, skip: 0 };
+    cs.forEach(c => n[c.status]++);
+    const scored = n.pass + n.warn + n.fail;
+    const score = scored ? Math.round((n.pass + n.warn * 0.5) / scored * 100) : 0;
+    const grade = n.fail ? 'crit' : n.warn > 3 ? 'warn' : 'ok';
+    const sum = [
+      ['Failing', n.fail, 'need fixing now', n.fail ? 'crit-t' : 'ok-t', 'problems'],
+      ['Warnings', n.warn, 'worth a look', n.warn ? 'warn-t' : '', 'problems'],
+      ['To confirm', n.manual, 'only you can check', n.manual ? 'info-t' : '', 'manual'],
+      ['Passed', n.pass, `${n.info} informational`, 'ok-t', 'all'],
+    ];
+    const visible = c => this.f === 'all' || (this.f === 'problems' ? ['fail', 'warn'].includes(c.status) : this.f === 'manual' ? c.status === 'manual' : c.status === 'pass');
+    const secs = r.sections.map(s => {
+      const list = cs.filter(c => c.sec === s).sort((a, b) => RORDER[a.status] - RORDER[b.status]);
+      const shown = list.filter(visible);
+      if (!list.length || (!shown.length && this.f !== 'all')) return '';
+      const worstS = list.reduce((w, c) => RORDER[c.status] < RORDER[w] ? c.status : w, 'skip');
+      const [cls] = RST[worstS];
+      const isOpen = this.open.has(s) || (this.f !== 'all' && shown.length > 0 && !this.closed.has(s));
+      const cnt = ['fail', 'warn', 'manual'].map(k => { const x = list.filter(c => c.status === k).length; return x ? `<span class="badge ${RST[k][0]}">${x} ${RST[k][2].toLowerCase()}</span>` : ''; }).join('');
+      return `<section class="rsec${isOpen ? ' open' : ''}">
+        <button class="rsec-h" data-sec="${s}" aria-expanded="${isOpen}"><span class="rnum s-${cls}">${RSEC[s][0]}</span><span class="grow"><b>${esc(RSEC[s][1])}</b></span>${cnt || `<span class="badge ok">${ic('check')}all clear</span>`}${ic('chev', 'rchev')}</button>
+        <div class="rsec-b">${shown.map(c => this.checkHTML(c)).join('') || `<div class="mute" style="padding:10px 4px">Nothing in this filter.</div>`}</div>
+      </section>`;
+    }).join('');
+    const hist = (this.d.reports || []);
+    const cl = this.d.changes || [];
+    host.innerHTML = `
+      <div class="rp-head card">
+        <div class="rp-score s-${grade}" role="img" aria-label="Score ${score} out of 100"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15.9" class="trk"/><circle cx="18" cy="18" r="15.9" class="val" stroke-dasharray="${score} 100"/></svg><b>${score}</b></div>
+        <div class="grow" style="min-width:0">
+          <h2>${esc((RMODES.find(m => m.id === r.mode) || {}).t || r.mode)} report</h2>
+          <div class="mute" style="font-size:12.5px">${esc(r.host)} · ${esc(r.os)} · ${new Date(r.finished * 1000).toLocaleString()} · took ${fmtDur(Math.max(1, r.finished - r.started))}${r.target ? ` · scanned <span class="mono">${esc(r.target)}</span>` : ''}${r.root ? '' : ' · <span class="warn-t">not run as root: results incomplete</span>'}</div>
+        </div>
+        <div class="row wrap" style="gap:8px">
+          ${hist.length > 1 ? `<label class="sr-only" for="rp-hist">Earlier reports</label><select class="mini" id="rp-hist">${hist.map(h => `<option value="${esc(h.id)}" ${h.id === r.id ? 'selected' : ''}>${esc((RMODES.find(m => m.id === h.mode) || {}).t || h.mode)} · ${new Date(h.finished * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${new Date(h.finished * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${h.counts.fail || 0}✕ ${h.counts.warn || 0}!</option>`).join('')}</select>` : ''}
+          <button class="btn" id="rp-md">${ic('download')}Export</button>
+        </div>
+      </div>
+      <div class="summary mt">${sum.map(([l, v, sub, c, f]) => `<button class="card rp-sum${this.f === f ? ' on' : ''}" data-rf="${f}"><div class="label">${l}</div><div class="big ${c}">${v}</div><div class="label">${sub}</div></button>`).join('')}</div>
+      <div class="card mt"><div class="card-h"><h3>${ic('map')} Exposure map at report time</h3><div class="r"><button class="btn sm ghost" data-go="ports">Live map ${ic('ext')}</button></div></div>${portMapHTML(r.ports || [], r.firewall, this.d.inventory, { compact: false })}</div>
+      <div class="toolbar mt"><div class="btn-group" role="tablist" aria-label="Filter checks">${[['problems', 'Problems'], ['manual', 'To confirm'], ['pass', 'Passed'], ['all', 'Everything']].map(([k, v]) => `<button role="tab" aria-selected="${this.f === k}" data-rf="${k}" class="${this.f === k ? 'on' : ''}">${v}</button>`).join('')}</div></div>
+      <div class="rsecs">${secs || `<div class="card empty">${ic('okc')}<b>Nothing to show</b>No checks match this filter.</div>`}</div>
+      <div class="card mt"><div class="card-h"><h3>${ic('edit')} Change log</h3><div class="r mute" style="font-size:12px">Record every change with how to undo it</div></div>
+        <div class="rp-cl-form">
+          <div class="field"><label for="cl-date">Date</label><input class="in" id="cl-date" type="date" value="${(d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`)(new Date())}"></div>
+          <div class="field grow2"><label for="cl-change">Change</label><input class="in" id="cl-change" maxlength="300" placeholder="Closed public 5432, bound Postgres to localhost" aria-describedby="cl-err"></div>
+          <div class="field grow2"><label for="cl-reason">Reason</label><input class="in" id="cl-reason" maxlength="300" placeholder="DB should not be internet-facing"></div>
+          <div class="field"><label for="cl-ver">Verified by</label><input class="in" id="cl-ver" maxlength="200" placeholder="ss -tlnp, external nmap"></div>
+          <div class="field"><label for="cl-rb">Rollback</label><input class="in" id="cl-rb" maxlength="300" placeholder="Restore config"></div>
+          <div class="field"><label class="sr-only" for="rp-cl-add">Add</label><button class="btn" id="rp-cl-add">${ic('plus')}Add</button></div>
+        </div><div class="hint err-t hide" id="cl-err" role="alert">Describe the change.</div>
+        ${cl.length ? `<div class="tbl-wrap mt"><table class="tbl"><thead><tr><th>Date</th><th>Change</th><th>Reason</th><th>Verified by</th><th>Rollback</th><th></th></tr></thead><tbody>${cl.map(c => `<tr><td class="mono" style="white-space:nowrap">${esc(c.date)}</td><td>${esc(c.change)}</td><td class="mute">${esc(c.reason)}</td><td class="mute">${esc(c.verified)}</td><td class="mute">${esc(c.rollback)}</td><td class="r"><button class="ib crit" data-cl-del="${c.at}" title="Delete entry" aria-label="Delete entry">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="mute mt" style="font-size:12.5px">No changes recorded yet.</div>'}
+      </div>`;
+  },
+  checkHTML(c) {
+    const [cls, icon, label] = RST[c.status];
+    const ev = c.evidence && c.evidence.length ? `<details class="rev"><summary>${ic('list')}Evidence <span class="mute">(${c.evidence.length} line${c.evidence.length === 1 ? '' : 's'})</span></summary><pre class="out">${esc(c.evidence.join('\n'))}</pre></details>` : '';
+    const fix = c.fix ? `<div class="rfix">${ic('zap')}<span class="grow">${esc(c.fix)}</span><button class="ib" data-copy="${esc(c.fix)}" title="Copy" aria-label="Copy fix">${ic('copy')}</button></div>` : '';
+    const man = c.sec === 'manual' ? `<label class="check rman"><input type="checkbox" data-attest="${esc(c.id)}" ${c.status === 'pass' ? 'checked' : ''}><span>${c.at ? `Confirmed ${ago(c.at)}` : 'I\'ve checked this'}</span></label>` : '';
+    return `<article class="rck s-${cls}">
+      <span class="rst" title="${label}">${ic(icon)}<span class="sr-only">${label}</span></span>
+      <div class="grow" style="min-width:0">
+        <div class="row wrap" style="gap:8px"><b class="rt">${esc(c.title)}</b>${c.cmd ? `<code class="chip" title="Checklist command">${esc(c.cmd)}</code>` : ''}</div>
+        ${c.detail ? `<div class="rd">${esc(c.detail)}</div>` : ''}${fix}${ev}${man}
+      </div></article>`;
+  },
+  async addChange() {
+    const v = id => $('#' + id).value.trim();
+    if (!v('cl-change')) { $('#cl-err').classList.remove('hide'); $('#cl-change').focus(); return; }
+    $('#cl-err').classList.add('hide');
+    try { await act(() => post('/api/report/changes', { date: v('cl-date'), change: v('cl-change'), reason: v('cl-reason'), verified: v('cl-ver'), rollback: v('cl-rb') }), 'Change recorded'); } catch { return; }
+    this.load();
+  },
+  exportMD() {
+    const r = this.rep, cs = this.checks();
+    const mark = { fail: '❌', warn: '⚠️', pass: '✅', info: 'ℹ️', manual: '☐', skip: '⏭️' };
+    let md = `# Security report: ${r.host}\n\n- Routine: ${(RMODES.find(m => m.id === r.mode) || {}).t}\n- OS: ${r.os}\n- Run: ${new Date(r.finished * 1000).toLocaleString()}\n${r.target ? `- External target: ${r.target}\n` : ''}- Result: ${r.counts.fail || 0} failing, ${r.counts.warn || 0} warnings, ${r.counts.pass || 0} passed\n\n`;
+    md += `## Open ports\n\n| Port | Bound to | Process | Firewall | Risk | Notes |\n|---|---|---|---|---|---|\n`;
+    (r.ports || []).forEach(l => { md += `| ${l.port}/${l.proto} | ${l.scope} (${l.addrs.join(', ')}) | ${l.ctr || l.proc || '?'} | ${l.fw || ''} | ${l.risk || ''} | ${(l.notes || []).join('; ').replace(/\|/g, '\\|')} |\n`; });
+    for (const s of r.sections) {
+      const list = cs.filter(c => c.sec === s).sort((a, b) => RORDER[a.status] - RORDER[b.status]);
+      if (!list.length) continue;
+      md += `\n## ${RSEC[s][0]}. ${RSEC[s][1]}\n\n`;
+      list.forEach(c => {
+        md += `- ${mark[c.status]} **${c.title}**${c.detail ? ` — ${c.detail}` : ''}\n`;
+        if (c.fix) md += `  - Fix: \`${c.fix}\`\n`;
+        if (c.evidence && c.evidence.length && c.status !== 'pass') md += '\n  ```\n' + c.evidence.map(x => '  ' + x).join('\n') + '\n  ```\n';
+      });
+    }
+    download(`security-report-${r.host}-${r.id}.md`, md);
   },
 };
 
