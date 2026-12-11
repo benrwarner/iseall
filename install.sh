@@ -66,6 +66,8 @@ RestartSec=3
 User=root
 Nice=5
 MemoryMax=96M
+# if a command iseall runs (apt, find…) is killed for memory, only that check fails; iseall keeps running
+OOMPolicy=continue
 Environment=GOMEMLIMIT=40MiB
 
 [Install]
