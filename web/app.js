@@ -2944,72 +2944,105 @@ function peerMetrics(x) {
 
 P.tailnet = {
   every: 10000,
-  mount(el) {
+  mount(el, q) {
     this.el = el;
-    this.q = ''; this.f = 'all'; this.d = null;
+    this.q = (q.get('q') || '').toLowerCase(); this.f = q.get('f') || 'all'; this.d = null;
     el.innerHTML = `
-      <div class="summary" id="tn-sum">${'<div class="card"><div class="skel"></div><div class="skel"></div></div>'.repeat(4)}</div>
-      <div class="toolbar">
-        <div class="search">${ic('search')}<input class="in" id="tn-q" placeholder="Device, IP, OS…  ( / )"></div>
-        <div class="btn-group" id="tn-f"><button data-f="all" class="on">All</button><button data-f="online">Online</button><button data-f="iseall">Running iseall</button></div>
-        <div class="r"><span class="mute" id="tn-net" style="font-size:12.5px"></span><button class="btn sm" id="tn-r">${ic('restart')}Refresh</button></div>
+      <div class="ph">
+        ${searchBox('tn-q', 'Device, IP, OS…  ( / )', q.get('q') || '')}
+        ${chipBar('tn-f', [['all', 'All'], ['online', 'Online'], ['iseall', 'Running iseall'], ['attn', 'Need attention']], this.f, 'Device filter')}
+        ${clearBtn('tn-clr')}
+        <div class="r"><span class="mute" id="tn-net" style="font-size:var(--text-xs)"></span><button class="btn sm" id="tn-r">${ic('restart')}Refresh</button>${tblBtn('tn-tt')}</div>
       </div>
-      <div id="tn-b"><div class="devs">${'<div class="card"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>'.repeat(3)}</div></div>`;
-    $('#tn-q', el).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.render(); }, 120);
-    $('#tn-f', el).onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; this.f = b.dataset.f; $$('#tn-f button').forEach(x => x.classList.toggle('on', x === b)); this.render(); };
+      <div class="strip" id="tn-sum">${'<div class="stat"><div class="skel"></div><div class="skel"></div></div>'.repeat(4)}</div>
+      <div class="card flush fill"><div class="tbl-wrap" id="tn-b">${'<div class="skel"></div>'.repeat(4)}</div></div>
+      <p class="mute" style="margin:0;font-size:var(--text-xs);flex:none">${ic('info')} Opening another iseall needs the device you're browsing from to be on the tailnet too. Each dashboard has its own password.</p>`;
+    $('#tn-q', el).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.sync(); }, 120);
+    $('#tn-f', el).onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; this.f = b.dataset.f; this.sync(); };
+    $('#tn-clr', el).onclick = () => { this.q = ''; $('#tn-q').value = ''; this.f = 'all'; this.sync(); };
+    $('#tn-sum', el).onclick = e => { const b = e.target.closest('[data-f]'); if (b) { this.f = b.dataset.f; this.sync(); } };
     $('#tn-r', el).onclick = async e => { const b = e.currentTarget; b.disabled = true; await this.poll().catch(() => { }); b.disabled = false; };
-    $('#tn-b', el).onclick = e => { const c = e.target.closest('[data-copy]'); if (c) { e.preventDefault(); copyText(c.dataset.copy); } };
+    $('#tn-tt', el).onclick = e => { e.stopPropagation(); const t = $('#tn-t'); if (t) tblMenu(e.currentTarget, 'tailnet', t); };
+    $('#tn-b', el).onclick = e => {
+      const c = e.target.closest('[data-copy]'); if (c) { e.preventDefault(); e.stopPropagation(); copyText(c.dataset.copy); return; }
+      if (e.target.closest('a[href]')) return;
+      const tr = e.target.closest('tr[data-ip]'); if (!tr || !this.d) return;
+      const x = this.d.devices.find(v => v.ip === tr.dataset.ip); if (x) this.drawer(x);
+    };
+    this.sync(true);
   },
-  async poll() { const d = await api('/api/tailscale'); if (pageId !== 'tailnet') return; this.d = d; S.cache.ts = d; this.render(); },
+  sync(first) {
+    $$('#tn-f button').forEach(x => x.classList.toggle('on', x.dataset.f === this.f));
+    $('#tn-clr').classList.toggle('hide', !this.q && this.f === 'all');
+    setQuery({ q: this.q, f: this.f === 'all' ? '' : this.f });
+    if (!first) this.render();
+  },
+  async poll() {
+    try { const d = await api('/api/tailscale'); if (pageId !== 'tailnet') return; this.d = d; S.cache.ts = d; this.render(); }
+    catch (e) { if (!this.d) { $('#tn-b').innerHTML = errorState(e.message, 'tn-retry'); $('#tn-retry').onclick = () => this.poll().catch(() => { }); } throw e; }
+  },
+  drawer(x) {
+    const d = this.d;
+    const conn = x.self ? 'this device' : !x.online ? `offline · last seen ${x.lastSeen ? ago(x.lastSeen) : 'a while ago'}` : x.direct ? 'direct connection' : `relayed${x.relay ? ' via ' + esc(x.relay) : ''}`;
+    const o = drawer({
+      title: esc(x.name), sub: `<span class="mono">${esc(x.dns)}</span>`,
+      head: x.iseall && !x.self ? `<a class="btn pri sm" href="${esc(x.iseall.url)}" target="_blank" rel="noopener">${ic('ext')}Open iseall</a>` : '',
+      body: `<dl class="kvs">
+          <dt>Status</dt><dd>${x.online ? '<span class="badge ok">online</span>' : '<span class="badge mute">offline</span>'} <span class="mute">${conn}</span></dd>
+          ${x.os ? `<dt>OS</dt><dd>${esc(x.os)}</dd>` : ''}
+          <dt>Addresses</dt><dd>${x.ips.map(ip => `<a class="chip mono" href="#" data-copy="${esc(ip)}" data-tip="Copy">${esc(ip)}${ic('copy')}</a>`).join(' ')}</dd>
+          ${x.online && !x.self && (x.rx || x.tx) ? `<dt>Traffic</dt><dd class="num">↓ ${fmtB(x.rx)} · ↑ ${fmtB(x.tx)}</dd>` : ''}
+          ${x.exitNode ? '<dt>Exit node</dt><dd><span class="badge warn">in use</span></dd>' : x.exitOption ? '<dt>Exit node</dt><dd>offered</dd>' : ''}
+          <dt>iseall</dt><dd>${x.self ? `you're here · v${esc(x.iseall.version)}` : x.iseall ? (x.iseall.setup ? '<span class="warn-t">running, needs a password set</span>' : `running · v${esc(x.iseall.version)}`) : !x.online ? '—' : (x.os === 'iOS' || x.os === 'android') ? 'phone, not checked' : `not found on :${d.port}`}</dd>
+        </dl>
+        ${x.iseall ? `<h3 style="margin:var(--space-5) 0 var(--space-2);font-size:var(--text-sm)">Live metrics</h3><div class="col">${peerMetrics(x) || '<span class="mute">—</span>'}</div>` : ''}`,
+    });
+    o.body.addEventListener('click', e => { const c = e.target.closest('[data-copy]'); if (c) { e.preventDefault(); copyText(c.dataset.copy); } });
+    const cv = $('canvas[data-pspark]', o.body); if (cv && x.pulse) requestAnimationFrame(() => spark(cv, x.pulse.spark, '--chart-1', 100));
+  },
   render() {
     const d = this.d;
     if (!d) return;
     if (!d.available) {
-      $('#tn-sum').innerHTML = '';
-      $('#tn-b').innerHTML = `<div class="card empty">${ic('mesh')}<b>Tailscale isn't available here</b>${esc(d.reason || '')}<br><span class="mute">Install it with <span class="mono">curl -fsSL https://tailscale.com/install.sh | sh</span>, then <span class="mono">sudo tailscale up</span>.</span></div>`;
+      $('#tn-sum').innerHTML = ''; $('#tn-q').closest('.ph').classList.add('hide');
+      $('#tn-b').innerHTML = `<div class="empty">${ic('mesh')}<b>Tailscale isn't available here</b>${esc(d.reason || '')}<span>Install it with <span class="mono">curl -fsSL https://tailscale.com/install.sh | sh</span>, then <span class="mono">sudo tailscale up</span>.</span></div>`;
       return;
     }
     const devs = d.devices;
     const online = devs.filter(x => x.online).length;
     const withIseall = devs.filter(x => x.iseall && !x.self).length;
+    const attnOf = x => x.pulse && (x.pulse.crit || x.pulse.warn);
     const attn = devs.filter(x => x.pulse && x.pulse.crit).length;
     const warned = devs.filter(x => x.pulse && !x.pulse.crit && x.pulse.warn).length;
     $('#tn-net').textContent = d.tailnet ? `tailnet · ${d.tailnet}` : '';
-    $('#tn-sum').innerHTML = [
-      ['Devices', devs.length, 'in your tailnet', ''],
-      ['Online', online, `${devs.length - online} offline`, online ? 'ok-t' : ''],
-      ['Running iseall', withIseall, `other dashboards on :${d.port}`, withIseall ? 'ok-t' : ''],
-      ['Need attention', attn, warned ? `${warned} more with warnings` : 'critical alerts across dashboards', attn ? 'crit-t' : 'ok-t'],
-    ].map(([l, v, s, c]) => `<div class="card"><div class="label">${l}</div><div class="big ${c}">${v}</div><div class="label">${s}</div></div>`).join('');
+    const on = f => this.f === f;
+    $('#tn-sum').innerHTML = `
+      <button class="stat${on('all') ? ' on' : ''}" data-f="all" aria-pressed="${on('all')}"><span class="stat-l">Devices</span><span class="stat-v">${devs.length}</span><span class="stat-s">in your tailnet</span></button>
+      <button class="stat${on('online') ? ' on' : ''}" data-f="online" aria-pressed="${on('online')}"><span class="stat-l">Online</span><span class="stat-v">${online}</span><span class="stat-s">${devs.length - online} offline</span></button>
+      <button class="stat${on('iseall') ? ' on' : ''}" data-f="iseall" aria-pressed="${on('iseall')}"><span class="stat-l">Running iseall</span><span class="stat-v">${withIseall}</span><span class="stat-s">other dashboards on :${d.port}</span></button>
+      <button class="stat ${attn ? 'crit' : warned ? 'warn' : ''}${on('attn') ? ' on' : ''}" data-f="attn" aria-pressed="${on('attn')}"><span class="stat-l">Need attention</span><span class="stat-v">${attn}</span><span class="stat-s">${warned ? `${warned} more with warnings` : 'critical alerts across dashboards'}</span></button>`;
     let list = devs;
     if (this.f === 'online') list = list.filter(x => x.online);
     if (this.f === 'iseall') list = list.filter(x => x.iseall);
+    if (this.f === 'attn') list = list.filter(attnOf);
     if (this.q) list = list.filter(x => `${x.name} ${x.dns} ${x.ips.join(' ')} ${x.os}`.toLowerCase().includes(this.q));
-    $('#tn-b').innerHTML = list.length ? `<div class="devs">${list.map(x => {
-      const conn = x.self ? '' : !x.online ? `last seen ${x.lastSeen ? ago(x.lastSeen) : 'a while ago'}` : x.direct ? 'direct connection' : `relayed${x.relay ? ' via ' + esc(x.relay) : ''}`;
-      let foot;
-      if (x.self) foot = `<span class="badge acc">${ic('eye')}You're here</span><span class="mute" style="font-size:12px;margin-left:auto">iseall v${esc(x.iseall.version)}</span>`;
-      else if (x.iseall) foot = `<a class="btn pri sm" href="${esc(x.iseall.url)}" target="_blank" rel="noopener">${ic('ext')}Open iseall</a>
-        <span class="mute" style="font-size:12px;margin-left:auto">${x.iseall.setup ? '<span class="warn-t">needs a password set</span>' : 'v' + esc(x.iseall.version)}</span>`;
-      else if (!x.online) foot = `<span class="mute" style="font-size:12.5px">${ic('power')} Offline</span>`;
-      else if (x.os === 'iOS' || x.os === 'android') foot = `<span class="mute" style="font-size:12.5px">Phone — not checked for iseall</span>`;
-      else foot = `<span class="mute" style="font-size:12.5px">No iseall on :${d.port}</span>`;
-      return `<div class="card dev ${x.online ? '' : 'off'} ${x.iseall && !x.self ? 'hl' : ''}">
-        <div class="row" style="align-items:flex-start">
-          <span class="dot ${!x.online ? '' : x.pulse && x.pulse.crit ? 'crit pulse' : x.pulse && x.pulse.warn ? 'warn pulse' : 'ok pulse'}" style="margin-top:7px"></span>
-          <div class="grow" style="min-width:0"><div class="nm trunc" style="font-weight:650;font-size:15px">${esc(x.name)}</div><div class="mono dim trunc" style="font-size:11.5px" title="${esc(x.dns)}">${esc(x.dns)}</div></div>
-          ${x.os ? `<span class="badge mute">${esc(x.os)}</span>` : ''}
-        </div>
-        ${peerMetrics(x)}
-        <div class="chips">${x.ips.map(ip => `<a class="chip" href="#" data-copy="${esc(ip)}" title="Copy">${esc(ip)}${ic('copy')}</a>`).join('')}
-          ${x.exitNode ? '<span class="badge warn">exit node in use</span>' : x.exitOption ? '<span class="badge mute">exit node</span>' : ''}</div>
-        <div class="row" style="justify-content:space-between;font-size:12.5px"><span class="mute">${conn}</span>${x.online && !x.self && (x.rx || x.tx) ? `<span class="num mute">↓ ${fmtB(x.rx)} · ↑ ${fmtB(x.tx)}</span>` : ''}</div>
-        <div class="foot">${foot}</div>
-      </div>`;
-    }).join('')}</div>
-    <div class="mute" style="font-size:12px;margin-top:14px">${ic('info')} Opening another iseall needs the device you're browsing from to be on the tailnet too. Each dashboard has its own password.</div>`
-      : `<div class="card empty">${ic('mesh')}<b>No devices match</b></div>`;
-    $$('canvas[data-pspark]').forEach(cv => { const x = devs.find(v => v.ip === cv.dataset.pspark); if (x && x.pulse) spark(cv, x.pulse.spark, '--chart-1', 100); });
+    $('#tn-b').innerHTML = list.length ? `<table class="tbl" id="tn-t"><thead><tr><th data-lock>Device</th><th>Status</th><th>Health</th><th class="hide-sm">Address</th><th class="hide-sm">Connection</th><th data-lock>iseall</th></tr></thead><tbody>
+      ${list.map(x => {
+        const p = x.pulse;
+        const health = !x.iseall ? '<span class="mute">—</span>' : !p ? '<span class="mute">no metrics</span>'
+          : `<div class="row" style="gap:var(--space-2)">${p.crit ? `<span class="badge crit">${plural(p.crit, 'alert')}</span>` : p.warn ? `<span class="badge warn">${plural(p.warn, 'warning')}</span>` : '<span class="badge ok">healthy</span>'}<span class="mute num" style="font-size:var(--text-xs)">CPU ${p.cpu.toFixed(0)}% · mem ${p.mem.toFixed(0)}%${p.temp ? ` · ${p.temp.toFixed(0)}°` : ''}</span></div>`;
+        const conn = x.self ? 'this device' : !x.online ? `seen ${x.lastSeen ? ago(x.lastSeen) : 'a while ago'}` : x.direct ? 'direct' : `relayed${x.relay ? ' · ' + esc(x.relay) : ''}`;
+        const ise = x.self ? '<span class="badge acc">you\'re here</span>' : x.iseall ? `<a class="btn sm" href="${esc(x.iseall.url)}" target="_blank" rel="noopener" aria-label="Open iseall on ${esc(x.name)}">${ic('ext')}Open</a>${x.iseall.setup ? ' <span class="badge warn">needs password</span>' : ''}` : '<span class="mute">—</span>';
+        return `<tr class="click" data-ip="${esc(x.ip)}">
+          <td><div class="trunc"><b>${esc(x.name)}</b>${x.os ? ` <span class="badge mute">${esc(x.os)}</span>` : ''}${x.exitNode ? ' <span class="badge warn">exit node</span>' : ''}</div><div class="sub mono trunc" style="max-width:300px">${esc(x.dns)}</div></td>
+          <td>${x.online ? '<span class="badge ok">online</span>' : '<span class="badge mute">offline</span>'}</td>
+          <td>${health}</td>
+          <td class="hide-sm"><a class="chip mono" href="#" data-copy="${esc(x.ips[0] || '')}" data-tip="Copy" aria-label="Copy ${esc(x.ips[0] || '')}">${esc(x.ips[0] || '—')}${ic('copy')}</a></td>
+          <td class="hide-sm mute">${conn}</td>
+          <td class="acts">${ise}</td></tr>`;
+      }).join('')}</tbody></table>`
+      : `<div class="empty">${ic('mesh')}<b>No devices match</b>Try another filter.</div>`;
+    applyTbl('tailnet', $('#tn-t'));
   },
 };
 
@@ -3089,28 +3122,34 @@ P.storage = {
 P.logs = {
   mount(el, q) {
     this.el = el;
+    const sel = (v, opts) => opts.map(([k, t]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${t}</option>`).join('');
     el.innerHTML = `
-      <div class="toolbar">
-        <input class="in mono" id="lg-u" list="lg-units" placeholder="All units" value="${esc(q.get('unit') || '')}" style="width:240px"><datalist id="lg-units"></datalist>
-        <select class="in" id="lg-p"><option value="">All priorities</option><option value="3">Errors &amp; worse</option><option value="4">Warnings &amp; worse</option><option value="6">Info &amp; worse</option></select>
-        <select class="in" id="lg-s"><option value="">Latest</option><option value="-1h">Last hour</option><option value="today">Today</option><option value="boot">This boot</option></select>
-        <div class="search">${ic('search')}<input class="in" id="lg-g" placeholder="Search (regex), Enter…"></div>
-        <div class="r">
+      <div class="ph lg-bar">
+        <div class="field"><label for="lg-u">Unit</label><input class="in mono" id="lg-u" list="lg-units" placeholder="All units" value="${esc(q.get('unit') || '')}" style="width:220px"><datalist id="lg-units"></datalist></div>
+        <div class="field"><label for="lg-p">Priority</label><select class="in" id="lg-p">${sel(q.get('p') || '', [['', 'All priorities'], ['3', 'Errors & worse'], ['4', 'Warnings & worse'], ['6', 'Info & worse']])}</select></div>
+        <div class="field"><label for="lg-s">Since</label><select class="in" id="lg-s">${sel(q.get('since') || '', [['', 'Latest 500'], ['-1h', 'Last hour'], ['today', 'Today'], ['boot', 'This boot']])}</select></div>
+        <div class="field grow"><label for="lg-g">Search <span class="mute">(regex, press Enter)</span></label>${searchBox('lg-g', 'e.g. error|fail', q.get('q') || '')}</div>
+        <div class="r" style="align-self:flex-end">
           <label class="check"><span class="switch"><input type="checkbox" id="lg-f" checked><i></i></span>Follow</label>
-          <span class="mute num" id="lg-n"></span>
-          <button class="ib" id="lg-c" title="Clear">${ic('trash')}</button>
-          <button class="ib" id="lg-d" title="Download">${ic('download')}</button>
+          <span class="mute num" id="lg-n" aria-live="polite"></span>
+          <button class="ib" id="lg-m" aria-label="More log actions" aria-haspopup="menu">${ic('more')}</button>
         </div>
       </div>
-      <div class="logview" id="lg-v"></div>`;
+      <div class="logview" id="lg-v" role="log" aria-label="Journal"></div>`;
     const reload = () => this.open();
     $('#lg-u', el).onchange = reload;
     $('#lg-p', el).onchange = reload;
     $('#lg-s', el).onchange = reload;
     $('#lg-g', el).onkeydown = e => { if (e.key === 'Enter') reload(); };
     $('#lg-f', el).onchange = e => { this.follow = e.target.checked; if (this.follow) this.v.scrollTop = this.v.scrollHeight; };
-    $('#lg-c', el).onclick = () => { this.v.innerHTML = ''; this.lines = []; this.count(); };
-    $('#lg-d', el).onclick = () => download('journal.txt', this.lines.map(l => `${new Date(l[0]).toISOString()} ${l[2]}: ${l[3]}`).join('\n'));
+    $('#lg-m', el).onclick = e => {
+      e.stopPropagation();
+      showMenu(e.currentTarget, [
+        { label: 'Download lines', icon: 'download', fn: () => download('journal.txt', this.lines.map(l => `${new Date(l[0]).toISOString()} ${l[2]}: ${l[3]}`).join('\n')) },
+        { label: 'Clear the view', icon: 'trash', fn: () => { this.v.innerHTML = ''; this.lines = []; this.count(); } },
+        { label: 'Reset filters', icon: 'x', fn: () => { $('#lg-u').value = ''; $('#lg-p').value = ''; $('#lg-s').value = ''; $('#lg-g').value = ''; this.open(); } },
+      ]);
+    };
     this.v = $('#lg-v', el);
     this.v.addEventListener('scroll', () => {
       const atEnd = this.v.scrollHeight - this.v.scrollTop - this.v.clientHeight < 40;
@@ -3135,6 +3174,7 @@ P.logs = {
     if (s === 'boot') p.set('boot', '1'); else if (s) { p.set('since', s); p.set('n', '5000'); }
     const g = $('#lg-g').value.trim();
     if (g) p.set('grep', g);
+    setQuery({ unit: u, p: $('#lg-p').value, since: s, q: g });
     const hl = g ? new RegExp(`(>[^<]*?)(${reEsc(esc(g))})`, 'gi') : null;
     this.src = new EventSource('/api/logs?' + p);
     this.src.addEventListener('l', e => {
@@ -3741,49 +3781,87 @@ P.report = {
 //  page: settings
 // ═══════════════════════════════════════════════════════════════════════════
 
+const SET_SECS = [['alerts', 'bell', 'Alerts'], ['appearance', 'sun', 'Appearance'], ['tailnet', 'mesh', 'Tailnet'], ['account', 'lock', 'Account'], ['power', 'power', 'Power'], ['about', 'info', 'About']];
 P.settings = {
-  async mount(el) {
-    el.innerHTML = `<div class="grid g2"><div class="card"><div class="skel"></div><div class="skel"></div></div></div>`;
-    const st = await api('/api/settings').catch(e => { el.innerHTML = `<div class="card empty">${esc(e.message)}</div>`; });
-    if (!st || pageId !== 'settings') return;
+  async mount(el, q) {
+    this.sec = SET_SECS.some(s => s[0] === q.get('s')) ? q.get('s') : 'alerts';
+    el.innerHTML = `<div class="settings"><nav aria-label="Settings sections">${SET_SECS.map(([k, i, t]) => `<button data-s="${k}">${ic(i)}${t}</button>`).join('')}</nav><div class="card scroll" id="set-b">${'<div class="skel"></div>'.repeat(3)}</div></div>`;
+    $('nav', el).onclick = e => { const b = e.target.closest('[data-s]'); if (b) { this.sec = b.dataset.s; this.render(); } };
+    $('nav', el).onkeydown = e => {
+      if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+      const bs = $$('nav button', el), i = bs.indexOf(document.activeElement);
+      const n = bs[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1) + bs.length) % bs.length];
+      e.preventDefault(); n.focus(); n.click();
+    };
+    try { this.st = await api('/api/settings'); }
+    catch (e) { $('#set-b').innerHTML = errorState(e.message, 'set-retry'); $('#set-retry').onclick = () => route(); return; }
+    if (pageId !== 'settings') return;
+    this.render();
+  },
+  render() {
+    const st = this.st; if (!st) return;
+    $$('.settings nav button').forEach(b => { const on = b.dataset.s === this.sec; b.classList.toggle('on', on); b.setAttribute('aria-current', on ? 'true' : 'false'); });
+    setQuery({ s: this.sec === 'alerts' ? '' : this.sec });
     const a = st.alerts;
     const units = { cpu: '%', mem: '%', temp: '°C', disk: '%' };
-    const th = (k, l, min, max) => `<div class="field"><label>${l}</label><div class="row"><input type="range" min="${min}" max="${max}" value="${a[k]}" data-th="${k}" class="grow"><span class="chip" style="width:66px;justify-content:center" data-thv="${k}">${a[k]}${units[k]}</span></div></div>`;
-    el.innerHTML = `
-      <div class="grid g2">
-        <div class="col" style="gap:16px">
-          <div class="card"><div class="card-h"><h3>${ic('bell')} Alert thresholds</h3></div><div class="col" style="gap:16px">
-            ${th('cpu', 'CPU sustained above', 30, 100)}${th('mem', 'Memory above', 30, 100)}${th('temp', 'Temperature above', 40, 95)}${th('disk', 'Any disk fuller than', 50, 100)}
-            <div><button class="btn pri" id="st-save">${ic('check')}Save thresholds</button></div></div></div>
-          <div class="card"><div class="card-h"><h3>${ic('info')} About</h3></div><dl class="kvs">
-            <dt>iseall</dt><dd>v${esc(st.version)}</dd><dt>Host</dt><dd>${esc(S.info ? S.info.hostname : '')}</dd>
-            <dt>Shortcuts</dt><dd><kbd>Ctrl K</kbd> command palette · <kbd>/</kbd> filter · <kbd>[</kbd> sidebar · <kbd>Esc</kbd> close<br><kbd>g</kbd> then ${PAGES.map(p => `<kbd title="${p.t}">${p.k}</kbd>`).join(' ')} to jump between pages</dd></dl></div>
-        </div>
-        <div class="col" style="gap:16px">
-          <div class="card"><div class="card-h"><h3>${ic('sun')} Appearance</h3></div><div class="col" style="gap:14px">
-            <div class="row" style="justify-content:space-between"><span>Theme</span><div class="btn-group" id="st-theme"><button data-v="dark">Dark</button><button data-v="light">Light</button><button data-v="auto">System</button></div></div>
-            <label class="check" style="justify-content:space-between"><span>Lite mode<div class="mute" style="font-size:12px">No animations or glows — best on the Pi's own screen</div></span><span class="switch"><input type="checkbox" id="st-lite" ${store.get('lite', false) ? 'checked' : ''}><i></i></span></label>
-          </div></div>
-          <div class="card"><div class="card-h"><h3>${ic('mesh')} Tailnet</h3></div>
-            <label class="check" style="justify-content:space-between"><span>Share health with other iseall dashboards<div class="mute" style="font-size:12px">CPU, memory, temperature, disk, uptime and alert counts, only to Tailscale addresses. No processes, logs or controls.</div></span><span class="switch"><input type="checkbox" id="st-pulse" ${st.pulse ? 'checked' : ''}><i></i></span></label></div>
-          <div class="card"><div class="card-h"><h3>${ic('lock')} Password</h3></div><div class="col">
-            <input class="in" type="password" id="pw-o" placeholder="Current password" autocomplete="current-password">
-            <input class="in" type="password" id="pw-n" placeholder="New password (8+ characters)" autocomplete="new-password">
-            <div class="row"><button class="btn" id="pw-s">Change password</button><button class="btn ghost" id="st-out" style="margin-left:auto">${ic('logout')}Sign out</button></div></div></div>
-          <div class="card"><div class="card-h"><h3>${ic('power')} Power</h3></div><div class="row">
-            <button class="btn" id="pw-rb">${ic('restart')}Reboot</button><button class="btn danger" id="pw-sd">${ic('power')}Shut down</button></div></div>
-        </div>
-      </div>`;
-    $$('[data-th]', el).forEach(r => { r.oninput = () => { $(`[data-thv="${r.dataset.th}"]`).textContent = r.value + units[r.dataset.th]; }; });
-    $('#st-save').onclick = () => { const v = {}; $$('[data-th]').forEach(r => { v[r.dataset.th] = +r.value; }); act(() => post('/api/settings', v), 'Thresholds saved').catch(() => { }); };
-    const cur = store.get('theme', 'dark');
-    $$('#st-theme button').forEach(b => { b.classList.toggle('on', b.dataset.v === cur); b.onclick = () => { setTheme(b.dataset.v); $$('#st-theme button').forEach(x => x.classList.toggle('on', x === b)); }; });
-    $('#st-lite').onchange = e => { store.set('lite', e.target.checked); applyLite(); };
-    $('#st-pulse').onchange = e => act(() => post('/api/settings/pulse', { enabled: e.target.checked }), e.target.checked ? 'Sharing health with tailnet dashboards' : 'Stopped sharing health with the tailnet').catch(() => { e.target.checked = !e.target.checked; });
-    $('#pw-s').onclick = () => act(() => post('/api/auth/password', { old: $('#pw-o').value, new: $('#pw-n').value }), 'Password changed — other sessions were signed out').then(() => { $('#pw-o').value = ''; $('#pw-n').value = ''; }, () => { });
-    $('#st-out').onclick = logout;
-    $('#pw-rb').onclick = () => power('reboot');
-    $('#pw-sd').onclick = () => power('shutdown');
+    const th = (k, l, min, max, hint) => `<div class="setrow"><div><label for="th-${k}"><b>${l}</b></label><div class="mute">${hint}</div></div>
+      <div class="row" style="width:300px"><input type="range" id="th-${k}" min="${min}" max="${max}" value="${a[k]}" data-th="${k}" class="grow" aria-valuetext="${a[k]}${units[k]}"><output class="chip num" style="width:66px;justify-content:center" for="th-${k}" data-thv="${k}">${a[k]}${units[k]}</output></div></div>`;
+    const S_ = {
+      alerts: `<h2>Alert thresholds</h2><p>When a value stays above its threshold, it shows up in the bell and on the dashboard.</p>
+        ${th('cpu', 'CPU', 30, 100, 'Sustained use across all cores')}${th('mem', 'Memory', 30, 100, 'RAM in use, excluding cache')}${th('temp', 'Temperature', 40, 95, 'Hottest sensor')}${th('disk', 'Disk', 50, 100, 'Any filesystem fuller than this')}
+        <div class="row" style="margin-top:var(--space-4)"><button class="btn pri" id="st-save" disabled>${ic('check')}Save thresholds</button><span class="mute" id="st-dirty" style="font-size:var(--text-xs)"></span></div>`,
+      appearance: `<h2>Appearance</h2><p>iseall uses one dark theme designed for long monitoring sessions.</p>
+        <div class="setrow"><div><label for="st-lite"><b>Lite mode</b></label><div class="mute">No animations, glows or sparklines. Best on the Pi's own screen or a slow browser.</div></div><span class="switch"><input type="checkbox" id="st-lite" ${store.get('lite', false) ? 'checked' : ''}><i></i></span></div>
+        <div class="setrow"><div><b>Reset layout preferences</b><div class="mute">Hidden dashboard widgets, table columns, density and collapsed stacks saved in this browser.</div></div><button class="btn sm" id="st-reset">${ic('restart')}Reset</button></div>`,
+      tailnet: `<h2>Tailnet</h2><p>Other iseall dashboards on your Tailscale network can show a summary of this machine.</p>
+        <div class="setrow"><div><label for="st-pulse"><b>Share health with other iseall dashboards</b></label><div class="mute">CPU, memory, temperature, disk, uptime and alert counts, only to Tailscale addresses. No processes, logs or controls.</div></div><span class="switch"><input type="checkbox" id="st-pulse" ${st.pulse ? 'checked' : ''}><i></i></span></div>`,
+      account: `<h2>Account</h2><p>Changing the password signs out every other session.</p>
+        <form class="col" id="pw-f" style="max-width:360px" novalidate>
+          <input type="text" name="username" autocomplete="username" value="${esc(S.info ? S.info.hostname : 'iseall')}" hidden>
+          <div class="field"><label for="pw-o">Current password</label><input class="in" type="password" id="pw-o" autocomplete="current-password" required></div>
+          <div class="field"><label for="pw-n">New password</label><input class="in" type="password" id="pw-n" autocomplete="new-password" minlength="8" required aria-describedby="pw-h"><div class="hint" id="pw-h">At least 8 characters.</div></div>
+          <div class="err-t hide" id="pw-e" role="alert" style="font-size:var(--text-xs)"></div>
+          <div><button class="btn pri" id="pw-s" type="submit">Change password</button></div>
+        </form>
+        <div class="setrow" style="margin-top:var(--space-5)"><div><b>Sign out</b><div class="mute">End this browser's session.</div></div><button class="btn" id="st-out">${ic('logout')}Sign out</button></div>`,
+      power: `<h2>Power</h2><p>Both actions ask you to type the host name to confirm.</p>
+        <div class="setrow"><div><b>Reboot</b><div class="mute">Every service and container restarts. The dashboard reconnects when the machine is back.</div></div><button class="btn" id="pw-rb">${ic('restart')}Reboot…</button></div>
+        <div class="setrow"><div><b>Shut down</b><div class="mute">The machine powers off. You'll need physical access to turn it back on.</div></div><button class="btn danger" id="pw-sd">${ic('power')}Shut down…</button></div>`,
+      about: `<h2>About</h2><p>A single-binary server dashboard.</p>
+        <dl class="kvs"><dt>iseall</dt><dd>v${esc(st.version)}</dd><dt>Host</dt><dd>${esc(S.info ? S.info.hostname : '')}</dd><dt>Platform</dt><dd>${esc(S.info ? `${S.info.os || ''} ${S.info.arch || ''}` : '')}</dd></dl>
+        <div class="setrow" style="margin-top:var(--space-4)"><div><b>Keyboard shortcuts</b><div class="mute"><kbd>Ctrl K</kbd> palette · <kbd>/</kbd> filter · <kbd>g</kbd> + letter to jump · <kbd>?</kbd> for the full list</div></div><button class="btn sm" id="st-keys">${ic('keyboard')}Show all</button></div>`,
+    };
+    const b = $('#set-b');
+    b.innerHTML = `<section aria-labelledby="set-h">${S_[this.sec].replace('<h2>', '<h2 id="set-h">')}</section>`;
+    if (this.sec === 'alerts') {
+      const dirty = () => { const ch = $$('[data-th]', b).some(r => +r.value !== a[r.dataset.th]); $('#st-save').disabled = !ch; $('#st-dirty').textContent = ch ? 'Unsaved changes' : ''; };
+      $$('[data-th]', b).forEach(r => { r.oninput = () => { const v = r.value + units[r.dataset.th]; $(`[data-thv="${r.dataset.th}"]`, b).textContent = v; r.setAttribute('aria-valuetext', v); dirty(); }; });
+      $('#st-save').onclick = () => { const v = {}; $$('[data-th]', b).forEach(r => { v[r.dataset.th] = +r.value; }); act(() => post('/api/settings', v), 'Thresholds saved').then(() => { Object.assign(a, v); dirty(); }, () => { }); };
+    } else if (this.sec === 'appearance') {
+      $('#st-lite').onchange = e => { store.set('lite', e.target.checked); applyLite(); };
+      $('#st-reset').onclick = () => {
+        const keys = Object.keys(localStorage).filter(k => /^iseall\.(o\.|tbl\.|dk\.|nw\.|st\.|tside|tmetric|psort)/.test(k));
+        const saved = keys.map(k => [k, localStorage.getItem(k)]);
+        keys.forEach(k => localStorage.removeItem(k));
+        toast(`Reset ${plural(keys.length, 'saved preference')}`, 'ok', 6000, keys.length ? { label: 'Undo', fn: () => { saved.forEach(([k, v]) => localStorage.setItem(k, v)); toast('Preferences restored'); } } : null);
+      };
+    } else if (this.sec === 'tailnet') {
+      $('#st-pulse').onchange = e => act(() => post('/api/settings/pulse', { enabled: e.target.checked }), e.target.checked ? 'Sharing health with tailnet dashboards' : 'Stopped sharing health with the tailnet').then(() => { st.pulse = e.target.checked; }, () => { e.target.checked = !e.target.checked; });
+    } else if (this.sec === 'account') {
+      $('#pw-f').onsubmit = e => {
+        e.preventDefault();
+        const o = $('#pw-o'), n = $('#pw-n'), er = $('#pw-e');
+        const bad = (el, m) => { er.textContent = m; er.classList.remove('hide'); el.setAttribute('aria-invalid', 'true'); el.focus(); };
+        [o, n].forEach(x => x.setAttribute('aria-invalid', 'false')); er.classList.add('hide');
+        if (!o.value) return bad(o, 'Enter your current password.');
+        if (n.value.length < 8) return bad(n, 'The new password needs at least 8 characters.');
+        act(() => post('/api/auth/password', { old: o.value, new: n.value }), 'Password changed. Other sessions were signed out.').then(() => { o.value = ''; n.value = ''; }, x => bad(o, x.message));
+      };
+      $('#st-out').onclick = logout;
+    } else if (this.sec === 'power') {
+      $('#pw-rb').onclick = () => power('reboot');
+      $('#pw-sd').onclick = () => power('shutdown');
+    } else if (this.sec === 'about') $('#st-keys').onclick = showKeys;
   },
 };
 

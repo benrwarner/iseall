@@ -335,6 +335,9 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 .tbl.hc13 tr > :nth-child(13) { display: none; }
 .tbl.hc14 tr > :nth-child(14) { display: none; }
 
+.lg-bar { align-items: flex-end; }
+.lg-bar .field { gap: 2px; }
+
 /* key/value lists ----------------------------------------------------------------------- */
 .kv { display: flex; justify-content: space-between; gap: var(--space-2); font-size: var(--text-xs); }
 .kv span:first-child { color: var(--color-text-muted); white-space: nowrap; }
