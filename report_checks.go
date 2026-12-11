@@ -1222,6 +1222,8 @@ func secUpdates(r *rctx) []Check {
 			stale = fmt.Sprintf(" Package lists are %d days old, so this may be understated.", int(age.Hours()/24))
 		}
 		switch {
+		case a.Err != "":
+			out = append(out, ck(s, "apt", "skip", "Couldn't list package updates", a.Err+". Pending updates are unknown, not zero.", "").cmd("apt list --upgradable"))
 		case len(secPk) > 0:
 			out = append(out, ck(s, "apt", "fail", plural(len(secPk), "security update")+" pending", fmt.Sprintf("%d upgradable in total.%s", len(all), stale), "sudo apt update && sudo apt upgrade", append(append(append([]string{"# security"}, secPk...), "# other"), other...)...).cmd("apt list --upgradable"))
 		case len(all) > 0:
