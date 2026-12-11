@@ -3297,8 +3297,8 @@ P.security = {
     this.el = el;
     this.tab = ['sess', 'fail', 'upd'].includes(q.get('t')) ? q.get('t') : 'sess';
     el.innerHTML = `<div class="strip" id="sc-sum">${'<div class="stat"><div class="skel"></div><div class="skel"></div></div>'.repeat(4)}</div>
-      <div class="grid fill" style="grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)">
-        <div class="card flex"><div class="card-h"><h3>${ic('shield')} Posture</h3><div class="r"><a class="btn sm ghost" href="#/report">Full report ${ic('ext')}</a></div></div><div class="card-b" id="sc-p">${'<div class="skel"></div>'.repeat(3)}</div></div>
+      <div class="grid fill" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)">
+        <div class="card flex"><div class="card-h"><h3>${ic('shield')} Security questions</h3><div class="r"><a class="btn sm ghost" href="#/report">Full report ${ic('ext')}</a></div></div><div class="card-b" id="sc-p">${'<div class="skel"></div>'.repeat(3)}</div></div>
         <div class="card flush fill">
           <div class="card-h"><div class="tabs" id="sc-tabs" aria-label="Activity" style="border:0">
             <button data-t="sess">${ic('user')}Sessions &amp; logins</button><button data-t="fail">${ic('alert')}Failed logins <span class="cnt" id="sc-nf"></span></button><button data-t="upd">${ic('pkg')}Updates</button></div>
@@ -3308,18 +3308,39 @@ P.security = {
       </div>`;
     el.onclick = e => {
       if (e.target.closest('#sc-upd')) return this.updates();
+      if (e.target.closest('#sc-audit')) return this.audit();
       const t = e.target.closest('#sc-tabs [data-t], [data-tab]');
       if (t) { this.tab = t.dataset.t || t.dataset.tab; this.render(); if (this.tab === 'upd' && !this.u) this.updates(); }
     };
     this.load().catch(e => { $('#sc-b').innerHTML = errorState(e.message, 'sc-retry'); $('#sc-p').innerHTML = ''; $('#sc-retry').onclick = () => this.load().catch(() => { }); });
   },
   async load() {
-    const [s, p] = await Promise.all([api('/api/security'), api('/api/ports').catch(() => null)]);
+    const [s, p, rp] = await Promise.all([api('/api/security'), api('/api/ports').catch(() => null), this.questions().catch(e => ({ err: e.message }))]);
     if (pageId !== 'security') return;
     if (p) S.cache.ports = p;
-    this.s = s;
+    this.s = s; this.rq = rp;
     this.pub = p ? p.listen.filter(l => l.scope === 'public') : null;
     this.render();
+  },
+  // each question comes from the newest report whose routine covers it (the daily one, say, has no SSH section)
+  async questions() {
+    const d = await api('/api/report');
+    const out = { running: d.job && d.job.running, rows: [] };
+    if (!d.latest) return out;
+    const full = { [d.latest.id]: d.latest };
+    for (const sec of RQ_SEC) {
+      const sum = (d.reports || []).find(r => ((RMODES.find(m => m.id === r.mode) || {}).secs || '').split(' ').includes(sec));
+      if (!sum) continue;
+      if (!full[sum.id]) full[sum.id] = await api('/api/report/r/' + encodeURIComponent(sum.id));
+      const rep = full[sum.id], x = rqAnswers(rep, rep.checks).find(a => a.s === sec);
+      if (x) out.rows.push({ ...x, rep });
+    }
+    return out;
+  },
+  async audit() {
+    try { await act(() => post('/api/report/run', { mode: 'initial', target: '', authorized: false }), 'Initial audit started'); } catch { return; }
+    store.set('rmode', 'initial');
+    navigate('report');
   },
   render() {
     const s = this.s; if (!s) return;
@@ -3329,19 +3350,19 @@ P.security = {
     const sshd = s.sshd || {};
     const fwOn = /\bactive\b/.test(s.firewall) || /nftables \(\d/.test(s.firewall);
     const posture = [];
-    if (sshd.PermitRootLogin === 'yes') posture.push(['crit', 'Root can log in over SSH', 'Set PermitRootLogin to prohibit-password or no']);
-    if (sshd.PasswordAuthentication !== 'no') posture.push(['warn', 'SSH accepts passwords', 'Switch to keys and set PasswordAuthentication no']);
-    if (!fwOn) posture.push(['warn', 'No active firewall detected', 'e.g. sudo ufw allow ssh && sudo ufw enable']);
-    if (pub.length > 8) posture.push(['warn', `${pub.length} ports are exposed on every interface`, 'Bind internal-only services to 127.0.0.1']);
-    if (s.failTotal > 50) posture.push(['warn', `${s.failTotal} failed SSH logins in 24h`, 'fail2ban or key-only auth will shut this down']);
+    // live checks, each tied to the question it belongs to
+    if (sshd.PermitRootLogin === 'yes') posture.push(['crit', 'Root can log in over SSH', 'Set PermitRootLogin to prohibit-password or no', 'ssh']);
+    if (sshd.PasswordAuthentication !== 'no') posture.push(['warn', 'SSH accepts passwords', 'Switch to keys and set PasswordAuthentication no', 'ssh']);
+    if (!fwOn) posture.push(['warn', 'No active firewall detected', 'e.g. sudo ufw allow ssh && sudo ufw enable', 'firewall']);
+    if (pub.length > 8) posture.push(['warn', `${pub.length} ports are exposed on every interface`, 'Bind internal-only services to 127.0.0.1', 'ports']);
+    if (s.failTotal > 50) posture.push(['warn', `${s.failTotal} failed SSH logins in 24h`, 'fail2ban or key-only auth will shut this down', 'ssh']);
     const sess = s.sessions || [];
     $('#sc-sum').innerHTML = `
       <button class="stat ${s.failTotal > 20 ? 'warn' : ''}" data-tab="fail"><span class="stat-l">Failed SSH logins · 24h</span><span class="stat-v">${s.failTotal}</span><span class="stat-s">from ${plural(s.failIPs, 'address', 'addresses')}</span></button>
       <button class="stat" data-tab="sess"><span class="stat-l">Active sessions</span><span class="stat-v">${sess.length}</span><span class="stat-s">${sess.length ? esc([...new Set(sess.map(x => x.user))].join(', ')) : 'nobody logged in'}</span></button>
       <a class="stat ${pub.length > 8 ? 'warn' : ''}" href="#/ports"><span class="stat-l">Exposed ports</span><span class="stat-v">${this.pub ? pub.length : '—'}</span><span class="stat-s">on every interface · map ${ic('ext')}</span></a>
       <div class="stat ${fwOn ? '' : 'warn'}"><span class="stat-l">Firewall</span><span class="stat-v" style="font-size:var(--text-lg)">${fwOn ? '<span class="badge ok">active</span>' : '<span class="badge warn">inactive</span>'}</span><span class="stat-s trunc" title="${esc(s.firewall)}">${esc(s.firewall)}</span></div>`;
-    $('#sc-p').innerHTML = (posture.map(([l, t, h]) => `<div class="alert-li ${l}" style="cursor:default">${ic('alert')}<div class="grow"><b>${esc(t)}</b><div class="mute" style="font-size:var(--text-xs)">${esc(h)}</div></div><span class="badge ${l}">${l === 'crit' ? 'critical' : 'warning'}</span></div>`).join('') || `<div class="alert-li" style="cursor:default">${ic('okc', 'ok-t')}<b>No obvious problems found</b></div>`)
-      + `<dl class="kvs" style="margin-top:var(--space-3)"><dt>SSH port</dt><dd class="mono">${esc(sshd.Port || '22 (default)')}</dd><dt>Root login</dt><dd>${esc(sshd.PermitRootLogin || 'default')}</dd><dt>Password auth</dt><dd>${esc(sshd.PasswordAuthentication || 'default (yes)')}</dd></dl>`;
+    $('#sc-p').innerHTML = this.qHTML(posture);
     $('#sc-nf').textContent = s.failTotal || '';
     $('#sc-act').innerHTML = this.tab === 'upd' ? `<button class="btn sm" id="sc-upd">${ic('restart')}Check now</button>` : '';
     const body = $('#sc-b');
@@ -3360,6 +3381,27 @@ P.security = {
         ${fails.map(x => `<tr><td class="mute" style="white-space:nowrap">${ago(x.ts)}</td><td class="mono">${esc(x.user)}</td><td class="mono">${esc(x.ip)}</td></tr>`).join('')}</tbody></table>`
         : empty('okc', 'No failed logins', 'Nobody has failed an SSH login in the last 24 hours.');
     } else this.renderUpd();
+  },
+  qHTML(posture) {
+    const liveList = list => list.map(([l, t, h]) => `<div class="alert-li ${l}" style="cursor:default">${ic('alert')}<div class="grow"><b>${esc(t)}</b><div class="mute" style="font-size:var(--text-xs)">${esc(h)}</div></div><span class="badge ${l}">${l === 'crit' ? 'critical' : 'warning'}</span></div>`).join('');
+    const rq = this.rq || {};
+    if (rq.err || !rq.rows || !rq.rows.length) {
+      const why = rq.err ? `<div class="alert-li warn" style="cursor:default">${ic('alert')}<span class="grow">Couldn't load the last report: ${esc(rq.err)}</span></div>`
+        : `<div class="empty">${ic('report')}<b>No answers yet</b><span style="max-width:var(--measure)">Run the initial audit to answer who has access, how SSH logins work, what's listening and reachable, what the firewall allows and what needs updating. It's read-only.</span>
+          <button class="btn pri" id="sc-audit" ${rq.running ? 'disabled' : ''}>${ic('play')}${rq.running ? 'A report is running…' : 'Run initial audit'}</button></div>`;
+      return (posture.length ? `<p class="label" style="margin:0 0 var(--space-2)">Live checks</p><div class="col" style="gap:var(--space-2);margin-bottom:var(--space-4)">${liveList(posture)}</div>` : '') + why;
+    }
+    const shown = new Set(rq.rows.map(x => x.s));
+    const rows = rq.rows.map(x => {
+      const live = posture.filter(p => p[3] === x.s);
+      const w = live.some(p => p[0] === 'crit') ? 'fail' : live.length && RORDER[x.worst] > RORDER.warn ? 'warn' : x.worst;
+      const y = { ...x, worst: w };
+      return `<section class="rsec rq"><a class="rsec-h" href="#/report?q=${x.s}">${rqNum(y)}<span class="grow rq-t"><b>${esc(x.q)}</b><span class="rq-a">${x.facts.map(esc).join(' · ')}</span>
+        ${live.length ? `<span class="rq-live ${live.some(p => p[0] === 'crit') ? 'crit-t' : 'warn-t'}">${ic('alert')}Now: ${live.map(p => esc(p[1])).join(' · ')}</span>` : ''}
+        <span class="rq-src">${esc((RMODES.find(m => m.id === x.rep.mode) || {}).t || x.rep.mode)} report · ${ago(x.rep.finished)}${x.rep.root ? '' : ' · not run as root'}</span></span>${rqBadge(w)}${ic('chev', 'rchev')}</a></section>`;
+    }).join('');
+    const rest = posture.filter(p => !shown.has(p[3]));
+    return `<div class="rsecs">${rows}</div>` + (rest.length ? `<p class="label" style="margin:var(--space-4) 0 var(--space-2)">Live checks</p><div class="col" style="gap:var(--space-2)">${liveList(rest)}</div>` : '');
   },
   renderUpd() {
     const el = $('#sc-b'), u = this.u;
@@ -3500,19 +3542,61 @@ const RSEC = {
   manual: ['✓', 'Things only you can confirm'],
 };
 const RMODES = [
-  { id: 'initial', t: 'Initial audit', d: 'Every section of the checklist. Run once per box and after big changes.', every: 0 },
-  { id: 'daily', t: 'Daily', d: 'Logins, new listeners, failed units, errors, disk.', every: 864e5 },
-  { id: 'weekly', t: 'Weekly', d: 'Updates, ports vs inventory, timers & cron, containers, backups.', every: 7 * 864e5 },
-  { id: 'monthly', t: 'Monthly', d: 'External scan, users, keys & sudo, firewall, TLS, auth logs.', every: 31 * 864e5 },
-  { id: 'quarterly', t: 'Quarterly', d: 'Full-port scan, SUID & secrets, AppArmor, EOL, recovery.', every: 92 * 864e5 },
+  { id: 'initial', t: 'Initial audit', d: 'Every section of the checklist. Run once per box and after big changes.', every: 0, secs: 'identity access ssh running ports external firewall docker updates cron mac logs files web backups' },
+  { id: 'daily', t: 'Daily', d: 'Logins, new listeners, failed units, errors, disk.', every: 864e5, secs: 'access running ports logs' },
+  { id: 'weekly', t: 'Weekly', d: 'Updates, ports vs inventory, timers & cron, containers, backups.', every: 7 * 864e5, secs: 'running ports docker updates cron backups' },
+  { id: 'monthly', t: 'Monthly', d: 'External scan, users, keys & sudo, firewall, TLS, auth logs.', every: 31 * 864e5, secs: 'access ssh external firewall logs web backups' },
+  { id: 'quarterly', t: 'Quarterly', d: 'Full-port scan, SUID & secrets, AppArmor, EOL, recovery.', every: 92 * 864e5, secs: 'identity access ports external firewall mac files backups' },
 ];
 const RST = { fail: ['crit', 'alert', 'Fail'], warn: ['warn', 'info', 'Warn'], pass: ['ok', 'okc', 'Pass'], info: ['info', 'info', 'Info'], manual: ['vio', 'user', 'To confirm'], skip: ['mute', 'x', 'Skipped'] };
 const RORDER = { fail: 0, warn: 1, manual: 2, info: 3, pass: 4, skip: 5 };
 
+// The checklist is a set of questions; each section's commands answer one of them.
+const RQ = {
+  changes: 'What changed since the last report?', identity: 'What is this machine?', access: 'Who has access, and who can become root?',
+  ssh: 'How can someone log in over SSH?', running: 'What is running, and is anything failing?', ports: 'What is listening, and on which addresses?',
+  external: 'What can the internet actually reach?', firewall: 'What stands between the internet and those ports?', docker: 'Which containers run, and what do they publish?',
+  updates: 'What is out of date or waiting for a reboot?', cron: 'What runs on a schedule or at boot?', mac: 'Is AppArmor or SELinux enforcing?',
+  logs: 'Would I notice an attack in the logs?', files: 'Are there risky permissions or exposed secrets?', web: 'Are the websites served safely?',
+  backups: 'Is there a backup I can restore?',
+};
+// checks whose titles answer the question best, in the order they should be read (problems always come first)
+const RQ_KEY = {
+  identity: ['host', 'os', 'uptime'], access: ['shells', 'sudo', 'groups', 'keys', 'who'], running: ['services', 'failed', 'sus'],
+  ports: ['listeners', 'risky', 'wide'], updates: ['apt', 'reboot', 'auto'], cron: ['jobs', 'timers', 'persist'],
+  logs: ['persist', 'offbox', 'auth'], files: ['perms', 'secrets', 'suid'],
+};
+const RQ_SEC = ['access', 'ssh', 'ports', 'external', 'firewall', 'updates']; // the ones the Security page shows
+const RQ_BADGE = { fail: ['crit', 'needs fixing'], warn: ['warn', 'worth a look'], manual: ['vio', 'to confirm'], skip: ['mute', "couldn't check"] };
+function rqFact(c) {
+  if (c.id === 'access-groups' && c.evidence && c.evidence.length) {
+    const m = c.evidence.filter(l => !/no members/.test(l));
+    return m.length ? m.map(l => l.replace(/^(\w+):\s*/, '$1 group: ')).join(' · ') : 'Nobody is in sudo, wheel, admin or docker';
+  }
+  if (c.id === 'identity-host') return c.title.replace(/^Host /, 'Hostname ');
+  return c.title;
+}
+// one answer per question: the worst status, up to three facts and the commands that produced them
+function rqAnswers(rep, checks) {
+  return rep.sections.filter(s => RQ[s]).map(s => {
+    const list = checks.filter(c => c.sec === s).sort((a, b) => RORDER[a.status] - RORDER[b.status]);
+    const keys = RQ_KEY[s] || [];
+    const rank = c => c.status === 'fail' ? 0 : c.status === 'warn' ? 1 : c.status === 'skip' ? 9 : keys.includes(c.id.slice(s.length + 1)) ? 2 + keys.indexOf(c.id.slice(s.length + 1)) / 10 : 5;
+    let facts = list.filter(c => c.status !== 'skip').slice().sort((a, b) => rank(a) - rank(b)).slice(0, 3).map(rqFact);
+    const known = list.filter(c => c.status !== 'skip');
+    const worst = known.length ? known.reduce((w, c) => RORDER[c.status] < RORDER[w] ? c.status : w, 'pass') : 'skip';
+    if (!facts.length) facts = list.length ? [`Couldn't check: ${list[0].detail || list[0].title}`] : ['Nothing to report'];
+    return { s, q: RQ[s], list, worst, facts, cmds: [...new Set(list.map(c => c.cmd).filter(Boolean))] };
+  });
+}
+function rqBadge(w) { const b = RQ_BADGE[w]; return b ? `<span class="badge ${b[0]}">${b[1]}</span>` : '<span class="badge ok">all clear</span>'; }
+function rqNum(x) { return `<span class="rnum s-${RST[x.worst][0]}" aria-hidden="true">${RSEC[x.s][0]}</span>`; }
+
 P.report = {
   mount(el, q) {
     this.el = el; this.d = null; this.rep = null; this.mode = store.get('rmode', 'initial'); this.open = new Set(); this.closed = new Set(); this.wasRunning = false;
-    this.tab = ['findings', 'manual', 'changes', 'exposure'].includes(q.get('t')) ? q.get('t') : 'findings';
+    this.tab = ['questions', 'findings', 'manual', 'changes', 'exposure'].includes(q.get('t')) ? q.get('t') : 'questions';
+    this.qopen = new Set(RQ[q.get('q')] ? [q.get('q')] : []); this.qjump = RQ[q.get('q')] ? q.get('q') : '';
     this.f = ['problems', 'pass', 'all'].includes(q.get('f')) ? q.get('f') : 'problems';
     el.innerHTML = `<div id="rp-run"><div class="skel"></div></div><div id="rp-b" class="fill col" style="gap:var(--space-4)"></div>`;
     el.addEventListener('click', e => this.click(e));
@@ -3588,6 +3672,11 @@ P.report = {
     if (t.closest('#rp-go')) return this.run();
     if ((b = t.closest('[data-rt]'))) { this.tab = b.dataset.rt; if (b.dataset.rf) this.f = b.dataset.rf; this.renderReport(); return; }
     if ((b = t.closest('#rp-f [data-f]'))) { this.f = b.dataset.f; this.renderReport(); return; }
+    if ((b = t.closest('[data-qsec]'))) {
+      const s = b.dataset.qsec, sec = b.parentElement, now = !sec.classList.contains('open');
+      if (now) this.qopen.add(s); else this.qopen.delete(s);
+      sec.classList.toggle('open', now); b.setAttribute('aria-expanded', now); return;
+    }
     if ((b = t.closest('[data-sec]'))) {
       const s = b.dataset.sec, sec = b.parentElement, now = !sec.classList.contains('open');
       if (now) { this.open.add(s); this.closed.delete(s); } else { this.open.delete(s); this.closed.add(s); }
@@ -3641,7 +3730,7 @@ P.report = {
       host.innerHTML = `<div class="card fill"><div class="empty">${ic('report')}<b>No reports yet</b><span style="max-width:var(--measure)">Pick a routine above and run it. Start with the <b>Initial audit</b>: it covers every section of the checklist (identity, access, SSH, services, ports, firewall, containers, updates, cron, AppArmor, logs, files, TLS and backups).</span></div></div>`;
       return;
     }
-    setQuery({ t: this.tab === 'findings' ? '' : this.tab, f: this.tab === 'findings' && this.f !== 'problems' ? this.f : '' });
+    setQuery({ t: this.tab === 'questions' ? '' : this.tab, f: this.tab === 'findings' && this.f !== 'problems' ? this.f : '', q: '' });
     const cs = this.checks();
     const n = { fail: 0, warn: 0, pass: 0, info: 0, manual: 0, skip: 0 };
     cs.forEach(c => n[c.status]++);
@@ -3653,7 +3742,10 @@ P.report = {
     const M = RMODES.find(m => m.id === r.mode) || {};
     const meta = `${esc(r.host)} · ${esc(r.os)} · ${new Date(r.finished * 1000).toLocaleString()} · took ${fmtDur(Math.max(1, r.finished - r.started))}${r.target ? ` · scanned <span class="mono">${esc(r.target)}</span>` : ''}`;
     let body = '';
-    if (this.tab === 'findings' || this.tab === 'manual') {
+    if (this.tab === 'questions') {
+      body = `<p class="mute" style="margin:0 0 var(--space-3);font-size:var(--text-xs)">Each question is answered by the read-only commands listed under it, run when this report ran. Open one for the commands, findings and evidence.</p>
+        <div class="rsecs">${rqAnswers(r, cs).map(x => this.qHTML(x)).join('')}</div>`;
+    } else if (this.tab === 'findings' || this.tab === 'manual') {
       const visible = c => this.tab === 'manual' ? c.status === 'manual' || (c.sec === 'manual' && c.status === 'pass') : this.f === 'all' || (this.f === 'problems' ? ['fail', 'warn'].includes(c.status) : c.status === 'pass');
       const all = this.tab === 'findings' && this.f === 'all';
       const secs = r.sections.map(s => {
@@ -3699,11 +3791,21 @@ P.report = {
       </div>
       <div class="card flush fill">
         <div class="card-h"><div class="tabs" aria-label="Report" style="border:0">
-          ${[['findings', 'Findings', n.fail + n.warn], ['manual', 'To confirm', n.manual], ['exposure', 'Exposure', (r.ports || []).length], ['changes', 'Change log', (this.d.changes || []).length]].map(([k, v, c]) => `<button data-rt="${k}" class="${this.tab === k ? 'on' : ''}">${v}${c ? ` <span class="cnt">${c}</span>` : ''}</button>`).join('')}</div>
+          ${[['questions', 'Questions', 0], ['findings', 'Findings', n.fail + n.warn], ['manual', 'To confirm', n.manual], ['exposure', 'Exposure', (r.ports || []).length], ['changes', 'Change log', (this.d.changes || []).length]].map(([k, v, c]) => `<button data-rt="${k}" class="${this.tab === k ? 'on' : ''}">${v}${c ? ` <span class="cnt">${c}</span>` : ''}</button>`).join('')}</div>
           <span class="r mute trunc" style="font-size:var(--text-xs);max-width:50%" title="${esc(meta.replace(/<[^>]+>/g, ''))}">${meta}</span></div>
         <div class="scroll" id="rp-pane" role="tabpanel" style="padding:var(--space-3) var(--space-4) var(--space-4)">${body}</div>
       </div>`;
     if (top) $('#rp-pane').scrollTop = top;
+    if (this.qjump && this.tab === 'questions') { const el = $('#rq-' + this.qjump); this.qjump = ''; if (el) { const pane = $('#rp-pane'); pane.scrollTop = el.offsetTop - pane.offsetTop - 8; $('.rsec-h', el).focus({ preventScroll: true }); } }
+  },
+  qHTML(x) {
+    const open = this.qopen.has(x.s);
+    return `<section class="rsec rq${open ? ' open' : ''}" id="rq-${x.s}">
+      <button class="rsec-h" data-qsec="${x.s}" aria-expanded="${open}" aria-controls="rqb-${x.s}">${rqNum(x)}<span class="grow rq-t"><b>${esc(x.q)}</b><span class="rq-a">${x.facts.map(esc).join(' · ')}</span></span>${rqBadge(x.worst)}${ic('chev', 'rchev')}</button>
+      <div class="rsec-b" id="rqb-${x.s}">
+        ${x.cmds.length ? `<div class="rq-cmds"><span class="label">Answered by</span>${x.cmds.map(c => `<code class="chip">${esc(c)}</code>`).join('')}</div>` : ''}
+        ${x.list.map(c => this.checkHTML(c)).join('')}
+      </div></section>`;
   },
   checkHTML(c) {
     const [cls, icon, label] = RST[c.status];

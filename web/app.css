@@ -673,6 +673,17 @@ pre.out { font: var(--text-xs)/1.6 var(--font-mono); background: var(--color-wel
 .rsec.open .rchev { transform: rotate(90deg); }
 .rsec-b { display: none; padding: 2px var(--space-4) var(--space-3); }
 .rsec.open .rsec-b { display: flex; flex-direction: column; gap: var(--space-2); }
+.rq .rsec-h { align-items: flex-start; padding-block: var(--space-3); }
+.rq .rsec-h > .rnum, .rq .rsec-h > .badge, .rq .rsec-h > .rchev { margin-top: 2px; }
+a.rsec-h { text-decoration: none; }
+a.rsec-h .rchev { transform: rotate(180deg); }
+.rq-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; text-align: left; }
+.rq-a { font-size: var(--text-xs); color: var(--color-text-muted); }
+.rq-src { font-size: var(--text-xs); color: var(--color-text-subtle); }
+.rq-live { display: flex; align-items: center; gap: var(--space-1); font-size: var(--text-xs); }
+.rq-live svg.i { width: 14px; height: 14px; flex: none; }
+.rq-cmds { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-1) 0 var(--space-2); }
+.rq-cmds .label { margin-right: var(--space-1); }
 .rck { --sc: var(--color-text-muted); display: flex; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-sm); background: var(--color-well); border-left: 3px solid var(--sc); }
 .rck.s-crit { --sc: var(--color-danger); } .rck.s-warn { --sc: var(--color-warning); } .rck.s-ok { --sc: var(--color-success); } .rck.s-info, .rck.s-vio { --sc: var(--color-accent); }
 .rck .rst { color: var(--sc); flex: none; padding-top: 1px; }
@@ -761,6 +772,9 @@ pre.out { font: var(--text-xs)/1.6 var(--font-mono); background: var(--color-wel
   .settings nav { flex-direction: row; overflow-x: auto; }
   .keys { grid-template-columns: 1fr; }
   .rp-cl-form { grid-template-columns: 1fr; }
+  .rq .rsec-h { flex-wrap: wrap; }
+  .rq .rq-t { flex: 1 1 calc(100% - 80px); }
+  .rq .rsec-h > .badge { order: 3; margin: 0 0 0 calc(28px + var(--space-3)); }
   .pm-flow { flex-direction: column; }
   .pm-hop { flex: none; }
   .pm-arrow { flex: 0 0 14px; width: 2px; height: 14px; align-self: flex-start; margin-left: var(--space-5); }

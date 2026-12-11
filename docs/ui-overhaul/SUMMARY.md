@@ -13,7 +13,7 @@ Personal details (e-mail, host and device names, tailnet domain, public and link
 | axe, serious and critical (`npm run axe`) | **Pass**: 0 on 16 routes, plus 10 overlay and interaction states (palette, shortcut sheet, alerts, user menu, a drawer, a row menu, table tools, the port drawer, selected and hovered rows, master–detail) |
 | No hex or `rgb(` outside `web/tokens.css` | **Pass**, with two exceptions: the `theme-color` meta tag and favicon in `index.html` (these can't read CSS variables), and the canvas `rgba()` helper, which converts token values at runtime |
 | `go vet`, `go test`, `go build`, `node --check web/app.js` | **Pass** |
-| Payload budget (+15 KB gzipped) | **Pass** in release builds: +7.7 KB (76.9 KB → 84.6 KB gzip -9), using the esbuild minify step `build.sh` now runs. Unminified source (a plain `go build`) is +20.9 KB |
+| Payload budget (+15 KB gzipped) | **Pass** in release builds: +9.9 KB (76.9 KB → 86.8 KB gzip -9, including the Questions views), using the esbuild minify step `build.sh` now runs. Unminified source (a plain `go build`) is +20.9 KB |
 
 ### Overflow at 1280×720, before → after (px of page scroll)
 
