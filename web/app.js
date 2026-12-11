@@ -378,6 +378,57 @@ document.addEventListener('focusin', e => { const t = tipTarget(e); if (t && t.m
 ['scroll', 'mousedown', 'keydown'].forEach(ev => document.addEventListener(ev, e => { if (ev !== 'keydown' || e.key === 'Escape') hideTip(); }, true));
 
 // ═══════════════════════════════════════════════════════════════════════════
+//  shared list building blocks: filter chips, table tools, bulk selection, states
+// ═══════════════════════════════════════════════════════════════════════════
+
+// filter chips: [[key, label], …] → buttons; `cur` is the active key
+const chipBar = (id, items, cur, label) => `<div class="chipbar" id="${id}" role="group" aria-label="${esc(label)}">${items.map(([k, l, n]) => `<button data-f="${k}" class="${k === cur ? 'on' : ''}">${l}${n !== undefined && n !== '' ? ` <span class="cnt">${n}</span>` : ''}</button>`).join('')}</div>`;
+const searchBox = (id, ph, val = '') => `<div class="search">${ic('search')}<input class="in" id="${id}" placeholder="${esc(ph)}" aria-label="${esc(ph.replace(/\s*\(.*$/, ''))}" value="${esc(val)}" autocomplete="off"></div>`;
+const clearBtn = id => `<button class="btn sm ghost hide" id="${id}">${ic('x')}Clear filters</button>`;
+
+// density + column visibility, saved per table. Columns are hidden with .hcN classes on the table.
+function tblPrefs(id) { return Object.assign({ dense: false, hide: [] }, store.get('tbl.' + id, {})); }
+function applyTbl(id, table) {
+  if (!table) return;
+  const p = tblPrefs(id);
+  table.classList.toggle('dense', !!p.dense);
+  for (let i = 1; i <= 14; i++) table.classList.toggle('hc' + i, p.hide.includes(i));
+}
+function tblMenu(anchor, id, table) {
+  const p = tblPrefs(id);
+  const save = v => { store.set('tbl.' + id, v); applyTbl(id, table); };
+  const cols = $$('thead th', table).map((th, i) => [i + 1, th.dataset.col || th.textContent.trim(), th.hasAttribute('data-lock')]).filter(([, t, lock]) => t && !lock);
+  showMenu(anchor, [
+    { head: 'Density' },
+    { label: 'Comfortable', checked: !p.dense, fn: () => save({ ...p, dense: false }) },
+    { label: 'Compact', checked: !!p.dense, fn: () => save({ ...p, dense: true }) },
+    '-', { head: 'Columns' },
+    ...cols.map(([i, t]) => ({ label: t, checked: !p.hide.includes(i), fn: () => save({ ...p, hide: p.hide.includes(i) ? p.hide.filter(x => x !== i) : [...p.hide, i] }) })),
+  ]);
+}
+const tblBtn = id => `<button class="ib" id="${id}" aria-label="Table options: density and columns" data-tip="Density &amp; columns">${ic('cols')}</button>`;
+
+// bulk selection bar: shows when rows are selected; actions = [{ label, icon, cls, fn }]
+function bulkBar(host, n, what, actions, clear) {
+  if (!host) return;
+  if (!n) { host.innerHTML = ''; return; }
+  host.innerHTML = `<div class="bulk" role="region" aria-label="Bulk actions"><b>${plural(n, what)} selected</b>${actions.map((a, i) => `<button class="btn sm ${a.cls || ''}" data-bi="${i}">${ic(a.icon)}${esc(a.label)}</button>`).join('')}<button class="btn sm ghost" data-clear>${ic('x')}Clear</button></div>`;
+  host.onclick = e => { const b = e.target.closest('[data-bi]'); if (b) return actions[+b.dataset.bi].fn(); if (e.target.closest('[data-clear]')) clear(); };
+}
+const selTh = what => `<th class="sel-c" data-lock><input type="checkbox" data-selall aria-label="Select all ${esc(what)}"></th>`;
+const selTd = (key, on, name) => `<td class="sel-c"><input type="checkbox" data-sel="${esc(key)}" ${on ? 'checked' : ''} aria-label="Select ${esc(name)}"></td>`;
+// run one existing per-item endpoint for every selected key; reports a single summary toast
+async function runBulk(keys, fn, okMsg) {
+  let ok = 0; const errs = [];
+  for (const k of keys) { try { await fn(k); ok++; } catch (e) { errs.push(`${k}: ${e.message}`); } }
+  if (ok) toast(okMsg(ok), errs.length ? 'warn' : 'ok');
+  if (errs.length) toast(`${errs.length} failed — ${errs[0]}`, 'crit', 7000);
+}
+
+const errorState = (msg, retryId = '') => `<div class="empty">${ic('alert')}<b>Something went wrong</b>${esc(msg)}${retryId ? `<button class="btn sm" id="${retryId}">${ic('restart')}Retry</button>` : ''}</div>`;
+const skelRows = (cols, n = 6) => `<tr><td colspan="${cols}">${'<div class="skel"></div>'.repeat(n)}</td></tr>`;
+
+// ═══════════════════════════════════════════════════════════════════════════
 //  charts — tiny canvas renderer, repaints only when data arrives
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -1150,90 +1201,130 @@ function avgTable(d, cores) {
 }
 
 const RANGES = { '1h': 5 * 6e4, '6h': 15 * 6e4, '24h': 36e5, '7d': 6 * 36e5, '30d': 864e5 }; // range → rolling window
+const T_METRICS = {
+  cpu: { t: 'CPU', i: 'cpu' }, mem: { t: 'Memory', i: 'activity' }, temp: { t: 'Temperature', i: 'zap' },
+  load: { t: 'Load', i: 'activity' }, net: { t: 'Network', i: 'wifi' }, io: { t: 'Disk I/O', i: 'disk' },
+};
 P.trends = {
   every: 60000,
   mount(el, q) {
     this.el = el;
     this.range = q.get('r') || store.get('trange', '24h');
     if (!RANGES[this.range]) this.range = '24h';
+    this.metric = T_METRICS[q.get('m')] ? q.get('m') : store.get('tmetric', 'cpu');
+    this.side = store.get('tside', 'ins');
     el.innerHTML = `
-      <div class="toolbar">
-        <div class="btn-group" id="tr-r">${Object.keys(RANGES).map(k => `<button data-r="${k}">${k}</button>`).join('')}</div>
-        <span class="mute" id="tr-win" style="font-size:12.5px"></span>
-        <div class="r mute" id="tr-cov" style="font-size:12.5px"></div>
+      <div class="ph">
+        <div class="seg" id="tr-r" aria-label="Time range">${Object.keys(RANGES).map(k => `<button data-r="${k}">${k}</button>`).join('')}</div>
+        <span class="mute" id="tr-cov" style="font-size:var(--text-xs)"></span>
       </div>
-      <div class="summary" id="tr-sum">${'<div class="card"><div class="skel"></div><div class="skel"></div></div>'.repeat(6)}</div>
-      <div class="grid g2">
-        <div class="card"><div class="card-h"><h3>${ic('info')} Insights</h3></div><div id="tr-ins" class="col" style="gap:8px"></div></div>
-        <div class="card"><div class="card-h"><h3>${ic('clock')} Busiest hours</h3><div class="r mute" style="font-size:12px">avg CPU by hour · last 7 days</div></div><div id="tr-hours"></div></div>
-      </div>
-      <div class="grid g2 mt">
-        ${[['cpu', 'CPU', 'cpu'], ['mem', 'Memory', 'activity'], ['temp', 'Temperature', 'zap'], ['load', 'Load average', 'activity'], ['net', 'Network', 'wifi'], ['io', 'Disk I/O', 'disk']]
-          .map(([id, t, i]) => `<div class="card"><div class="card-h"><h3>${ic(i)} ${t}</h3><div class="r legend" id="tl-${id}"></div></div><div id="tc-${id}"></div></div>`).join('')}
+      <div class="strip" id="tr-sum">${'<div class="stat"><div class="skel"></div><div class="skel"></div></div>'.repeat(6)}</div>
+      <div class="grid fill" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
+        <div class="card w-chart">
+          <div class="card-h"><h3 id="tr-mt">${ic('cpu')} CPU</h3><span class="mute" id="tr-win" style="font-size:var(--text-xs)" data-tip="The bold line is a rolling average; the faint area is the raw average of each step"></span><div class="r legend" id="tr-l"></div></div>
+          <div id="tr-c" class="chart fill"></div>
+        </div>
+        <div class="card flex">
+          <div class="card-h"><div class="tabs" id="tr-side" aria-label="Analysis" style="border:0;margin:calc(-1 * var(--space-2)) 0">
+            <button data-s="ins" aria-controls="tr-sb">Insights</button><button data-s="hours" aria-controls="tr-sb">Busiest hours</button><button data-s="cmp" aria-controls="tr-sb">Compare</button></div></div>
+          <div class="card-b" id="tr-sb" role="tabpanel">
+            <div data-v="ins" id="tr-ins" class="col"></div>
+            <div data-v="hours" class="w-chart" style="height:100%"><p class="label" style="margin:0 0 var(--space-2)">Average CPU by hour of day, last 7 days</p><div id="tr-hours" class="w-chart" style="flex:1"></div></div>
+            <div data-v="cmp" id="tr-cmp"><div class="skel"></div><div class="skel"></div></div>
+          </div>
+        </div>
       </div>`;
     $('#tr-r', el).onclick = e => {
       const b = e.target.closest('[data-r]'); if (!b) return;
       this.range = b.dataset.r; store.set('trange', this.range);
       this.poll().catch(() => { });
     };
-    this.charts = {};
+    $('#tr-sum', el).onclick = e => { const b = e.target.closest('[data-m]'); if (b) this.setMetric(b.dataset.m); };
+    $('#tr-side', el).onclick = e => { const b = e.target.closest('[data-s]'); if (b) { this.side = b.dataset.s; store.set('tside', this.side); this.syncSide(); } };
+    this.syncSide();
+    api('/api/trends?summary=1').then(d => { this.base = d; this.cmp(); if (this.d) this.render(this.d); }).catch(e => { const c = $('#tr-cmp'); if (c) c.innerHTML = errorState(e.message); });
   },
-  makeCharts(win, step) {
-    Object.values(this.charts).forEach(c => c.destroy());
+  unmount() { this.chart && this.chart.destroy(); this.chart = null; },
+  syncSide() {
+    $$('#tr-side button').forEach(b => b.classList.toggle('on', b.dataset.s === this.side));
+    $$('#tr-sb > [data-v]').forEach(v => v.classList.toggle('hide', v.dataset.v !== this.side));
+    $('#tr-sb').setAttribute('aria-label', { ins: 'Insights', hours: 'Busiest hours', cmp: 'Compare windows' }[this.side]);
+  },
+  setMetric(m) {
+    this.metric = m; store.set('tmetric', m);
+    if (this.d) this.render(this.d);
+  },
+  cmp() {
+    const el = $('#tr-cmp');
+    if (!el || !this.base) return;
+    el.innerHTML = `<p class="label" style="margin:0 0 var(--space-2)">Rolling averages side by side. ▲/▼ marks the last hour against the 24h baseline.</p>` + avgTable(this.base, (S.info && S.info.cores) || 1);
+  },
+  makeChart(win, step) {
+    this.chart && this.chart.destroy();
     const base = { window: win, gap: step * 3, fmtT: win > 864e5 ? dayTime : v => (win > 36e5 ? dayTime(v) : clock(v)) };
-    const avgPair = (c1, c2, extra = {}) => ({ ...base, ...extra, series: [
-      { c: c1, label: 'Average', alpha: .14, w: 1, lineAlpha: .5, dot: false },
-      { c: c2, label: 'Rolling avg', fill: false, w: 2.2 },
+    const avgPair = extra => ({ ...base, ...extra, series: [
+      { c: '--chart-1', label: 'Average', alpha: .16, w: 1, lineAlpha: .5, dot: false },
+      { c: '--chart-2', label: 'Rolling avg', fill: false, w: 2.2 },
     ] });
     const rate = { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v) };
-    this.charts = {
-      cpu: new LineChart($('#tc-cpu'), avgPair('--chart-1', '--chart-2')),
-      mem: new LineChart($('#tc-mem'), avgPair('--chart-2', '--chart-2')),
-      temp: new LineChart($('#tc-temp'), avgPair('--color-warning', '--color-danger', { max: 0, min: 40, fmt: v => v.toFixed(1) + ' °C', fmtAxis: v => Math.round(v) + '°' })),
-      load: new LineChart($('#tc-load'), avgPair('--chart-1', '--chart-1', { max: 0, min: 1, fmt: v => v.toFixed(2), fmtAxis: v => v.toFixed(1) })),
-      net: new LineChart($('#tc-net'), { ...base, ...rate, series: [{ c: '--chart-1', label: 'Down (rolling)', alpha: .18 }, { c: '--chart-2', label: 'Up (rolling)', alpha: .12 }] }),
-      io: new LineChart($('#tc-io'), { ...base, ...rate, series: [{ c: '--chart-1', label: 'Read (rolling)', alpha: .18 }, { c: '--chart-2', label: 'Write (rolling)', alpha: .12 }] }),
-    };
+    const m = this.metric;
+    this.chart = new LineChart($('#tr-c'),
+      m === 'cpu' || m === 'mem' ? avgPair({})
+        : m === 'temp' ? avgPair({ max: 0, min: 40, fmt: v => v.toFixed(1) + ' °C', fmtAxis: v => Math.round(v) + '°' })
+          : m === 'load' ? avgPair({ max: 0, min: 1, fmt: v => v.toFixed(2), fmtAxis: v => v.toFixed(1) })
+            : m === 'net' ? { ...base, ...rate, series: [{ c: '--chart-1', label: 'Down', alpha: .18 }, { c: '--chart-2', label: 'Up', alpha: .1 }] }
+              : { ...base, ...rate, series: [{ c: '--chart-1', label: 'Read', alpha: .18 }, { c: '--chart-2', label: 'Write', alpha: .1 }] });
+    this.chartKey = `${m}|${win}`;
   },
   async poll() {
-    const d = await api('/api/trends?range=' + this.range);
-    if (pageId !== 'trends') return;
-    this.render(d);
+    try {
+      const d = await api('/api/trends?range=' + this.range);
+      if (pageId !== 'trends') return;
+      this.d = d;
+      this.render(d);
+    } catch (e) { if (!this.d) $('#tr-sum').innerHTML = `<div class="card" style="grid-column:1/-1">${errorState(e.message)}</div>`; throw e; }
   },
   render(d) {
     $$('#tr-r button').forEach(b => b.classList.toggle('on', b.dataset.r === this.range));
+    setQuery({ r: this.range, m: this.metric });
     const rw = RANGES[this.range];
-    $('#tr-win').textContent = `Bold line = rolling ${winLabel(rw)} average · faint = raw ${winLabel(d.step)} averages`;
-    if (!this.charts.cpu || this.win !== d.window) { this.makeCharts(d.window, d.step); this.win = d.window; }
+    const m = this.metric, M = T_METRICS[m];
+    $('#tr-mt').innerHTML = `${ic(M.i)} ${M.t}`;
+    $('#tr-win').textContent = ['net', 'io'].includes(m) ? `rolling ${winLabel(rw)} average` : `bold = rolling ${winLabel(rw)} average`;
+    if (!this.chart || this.chartKey !== `${m}|${d.window}`) this.makeChart(d.window, d.step);
     const R = d.rows, s = d.summary, cores = d.cores || 1;
     const col = k => R.map(r => r[T_COL[k]]);
     const t = col('t');
     const roll = k => rolling(t, col(k), rw);
-    this.charts.cpu.set(t, [col('cpu'), roll('cpu')]);
-    this.charts.mem.set(t, [col('mem'), roll('mem')]);
-    this.charts.temp.set(t, [col('temp'), roll('temp')]);
-    this.charts.load.set(t, [col('load'), roll('load')]);
-    this.charts.net.set(t, [roll('rx'), roll('tx')]);
-    this.charts.io.set(t, [roll('dr'), roll('dw')]);
-    const lg = (id, items) => { $('#tl-' + id).innerHTML = items.map(([c, l, v]) => `<span><i style="background:${COL[c]}"></i>${l} <b>${v}</b></span>`).join(''); };
-    lg('cpu', [['--chart-2', 'avg', s.cpu.avg.toFixed(1) + '%'], ['--chart-1', 'peak', s.cpu.peak.toFixed(0) + '%']]);
-    lg('mem', [['--chart-2', 'avg', s.mem.avg.toFixed(1) + '%'], ['--chart-2', 'peak', s.mem.peak.toFixed(0) + '%']]);
-    lg('temp', [['--color-danger', 'avg', s.temp.avg.toFixed(1) + '°'], ['--color-warning', 'peak', s.temp.peak.toFixed(1) + '°']]);
-    lg('load', [['--chart-1', 'avg', s.load.avg.toFixed(2)], ['--chart-1', 'peak', s.load.peak.toFixed(2)]]);
-    lg('net', [['--chart-1', '↓', fmtB(s.rx)], ['--chart-2', '↑', fmtB(s.tx)]]);
-    lg('io', [['--chart-1', 'R', fmtB(s.dr)], ['--chart-2', 'W', fmtB(s.dw)]]);
+    const ys = { cpu: [col('cpu'), roll('cpu')], mem: [col('mem'), roll('mem')], temp: [col('temp'), roll('temp')], load: [col('load'), roll('load')], net: [roll('rx'), roll('tx')], io: [roll('dr'), roll('dw')] }[m];
+    this.chart.set(t, ys);
+    const lv = {
+      cpu: [s.cpu.avg.toFixed(1) + '% avg', 'peak ' + s.cpu.peak.toFixed(0) + '%'], mem: [s.mem.avg.toFixed(1) + '% avg', 'peak ' + s.mem.peak.toFixed(0) + '%'],
+      temp: [s.temp.avg.toFixed(1) + '° avg', 'peak ' + s.temp.peak.toFixed(1) + '°'], load: [s.load.avg.toFixed(2) + ' avg', 'peak ' + s.load.peak.toFixed(2)],
+      net: ['↓ ' + fmtB(s.rx), '↑ ' + fmtB(s.tx)], io: ['R ' + fmtB(s.dr), 'W ' + fmtB(s.dw)],
+    }[m];
+    legend(this.chart, $('#tr-l'), lv);
 
     $('#tr-cov').innerHTML = !R.length ? '' : s.coverage < .98
-      ? `${ic('info')} ${Math.round(s.coverage * 100)}% of this window recorded — averages fill in as iseall keeps running`
+      ? `${ic('info')} ${Math.round(s.coverage * 100)}% of this window recorded. Averages fill in as iseall keeps running.`
       : `${ic('check', 'ok-t')} full ${this.range} of data`;
-    const card = (l, v, sub, cls = '') => `<div class="card"><div class="label">${l}</div><div class="big ${cls}">${v}</div><div class="label">${sub}</div></div>`;
+    // delta: this window's average against the 30-day baseline (hidden when there's no baseline or it's the same window)
+    const b30 = this.base && this.base['30d'] && this.base['30d'].coverage && this.range !== '30d' ? this.base['30d'] : null;
+    const dl = (now, base, unit, dg = 1, min = .5) => {
+      if (base == null || !b30) return '';
+      const x = now - base;
+      if (Math.abs(x) < min) return '<span class="delta">≈ 30d avg</span>';
+      return `<span class="delta ${x > 0 ? 'up-bad' : 'down-good'}">${x > 0 ? '▲' : '▼'} ${Math.abs(x).toFixed(dg)}${unit} vs 30d</span>`;
+    };
+    const tile = (k, l, v, sub, cls = '') => `<button class="stat ${cls}${k === m ? ' on' : ''}" data-m="${k}" aria-pressed="${k === m}"><span class="stat-l">${l}</span><span class="stat-v">${v}</span><span class="stat-s">${sub}</span></button>`;
+    const L = (v, w, c) => lvl(v, w, c);
     $('#tr-sum').innerHTML = !R.length ? `<div class="card empty" style="grid-column:1/-1">${ic('trend')}<b>Collecting data…</b>The first averages appear after a minute.</div>` : [
-      card(`Avg CPU · ${this.range}`, s.cpu.avg.toFixed(1) + '%', `peak ${s.cpu.peak.toFixed(0)}%`, lvl(s.cpu.avg, 60, 85) && lvl(s.cpu.avg, 60, 85) + '-t'),
-      card('Avg memory', s.mem.avg.toFixed(1) + '%', `peak ${s.mem.peak.toFixed(0)}%`, lvl(s.mem.avg, 80, 92) && lvl(s.mem.avg, 80, 92) + '-t'),
-      card('Avg temperature', s.temp.avg ? s.temp.avg.toFixed(1) + '°C' : '—', s.temp.peak ? `peak ${s.temp.peak.toFixed(1)}°C` : 'no sensor', lvl(s.temp.avg, 70, 80) && lvl(s.temp.avg, 70, 80) + '-t'),
-      card('Avg load', s.load.avg.toFixed(2), `${(s.load.avg / cores * 100).toFixed(0)}% of ${cores} cores · peak ${s.load.peak.toFixed(2)}`),
-      card('Network transferred', `<span style="font-size:20px">↓ ${fmtB(s.rx)}</span>`, `↑ ${fmtB(s.tx)} uploaded`),
-      card('Disk traffic', `<span style="font-size:20px">R ${fmtB(s.dr)}</span>`, `W ${fmtB(s.dw)} written`),
+      tile('cpu', `Avg CPU · ${this.range}`, s.cpu.avg.toFixed(1) + '%', dl(s.cpu.avg, b30 && b30.cpu.avg, ' pts') || `peak ${s.cpu.peak.toFixed(0)}%`, L(s.cpu.avg, 60, 85)),
+      tile('mem', 'Avg memory', s.mem.avg.toFixed(1) + '%', dl(s.mem.avg, b30 && b30.mem.avg, ' pts') || `peak ${s.mem.peak.toFixed(0)}%`, L(s.mem.avg, 80, 92)),
+      tile('temp', 'Avg temperature', s.temp.avg ? s.temp.avg.toFixed(1) + '°C' : '—', s.temp.avg ? (dl(s.temp.avg, b30 && b30.temp.avg, '°') || `peak ${s.temp.peak.toFixed(1)}°C`) : 'no sensor', L(s.temp.avg, 70, 80)),
+      tile('load', 'Avg load', s.load.avg.toFixed(2), dl(s.load.avg, b30 && b30.load.avg, '', 2, .05) || `${(s.load.avg / cores * 100).toFixed(0)}% of ${cores} cores`),
+      tile('net', 'Network', '↓ ' + fmtB(s.rx), `↑ ${fmtB(s.tx)} uploaded`),
+      tile('io', 'Disk traffic', 'R ' + fmtB(s.dr), `W ${fmtB(s.dw)} written`),
     ].join('');
     this.renderHours(d.hours);
     this.renderInsights(d, s, cores);
@@ -1241,16 +1332,16 @@ P.trends = {
   renderHours(hours) {
     const known = hours.filter(v => v >= 0);
     const el = $('#tr-hours');
-    if (!known.length) { el.innerHTML = '<div class="mute">Builds up after the first 15 minutes of data.</div>'; return; }
+    if (!known.length) { el.innerHTML = `<div class="empty">${ic('clock')}<b>Not enough history</b>This builds up after the first 15 minutes of data.</div>`; return; }
     const max = Math.max(...known, 1);
     const top = hours.indexOf(Math.max(...known));
-    el.innerHTML = `<div class="hours">${hours.map((v, h) => `<div class="${v < 0 ? 'none' : h === top ? 'top' : ''}" style="height:${v < 0 ? 2 : Math.max(3, v / max * 100)}%" title="${pad2(h)}:00 — ${v < 0 ? 'no data' : v.toFixed(1) + '% CPU'}"></div>`).join('')}</div>
-      <div class="hours-l">${hours.map((_, h) => `<span>${h % 3 ? '' : pad2(h)}</span>`).join('')}</div>`;
+    el.innerHTML = `<div class="hours" role="img" aria-label="Busiest hour ${pad2(top)}:00 at ${hours[top].toFixed(1)}% CPU">${hours.map((v, h) => `<div class="${v < 0 ? 'none' : h === top ? 'top' : ''}" style="height:${v < 0 ? 2 : Math.max(3, v / max * 100)}%" title="${pad2(h)}:00 — ${v < 0 ? 'no data' : v.toFixed(1) + '% CPU'}"></div>`).join('')}</div>
+      <div class="hours-l" aria-hidden="true">${hours.map((_, h) => `<span>${h % 3 ? '' : pad2(h)}</span>`).join('')}</div>`;
   },
   renderInsights(d, s, cores) {
     const R = d.rows, out = [];
-    const add = (lv, txt) => out.push(`<div class="alert-li ${lv}" style="cursor:default">${ic(lv === 'crit' ? 'alert' : lv === 'warn' ? 'info' : 'check', lv ? '' : 'ok-t')}<span class="grow">${txt}</span></div>`);
-    if (!R.length) { $('#tr-ins').innerHTML = '<div class="mute">Not enough data yet.</div>'; return; }
+    const add = (lv, txt) => out.push(`<div class="alert-li ${lv}" style="cursor:default">${ic(lv === 'crit' ? 'alert' : lv === 'warn' ? 'alert' : 'check', lv ? '' : 'ok-t')}<span class="grow">${txt}</span></div>`);
+    if (!R.length) { $('#tr-ins').innerHTML = `<div class="empty">${ic('info')}<b>Not enough data yet</b>Insights appear once a few minutes are recorded.</div>`; return; }
     add('', `Over the last <b>${this.range}</b> the CPU averaged <b>${s.cpu.avg.toFixed(1)}%</b> (peak ${s.cpu.peak.toFixed(0)}%) and memory <b>${s.mem.avg.toFixed(1)}%</b>.`);
     // last hour vs the whole window
     const recent = R.filter(r => r[0] >= Date.now() - 36e5);
@@ -1282,28 +1373,35 @@ P.trends = {
 
 P.processes = {
   every: 2000,
-  mount(el) {
+  mount(el, q) {
     this.el = el;
     this.sort = store.get('psort', { k: 'cpu', asc: false });
-    this.q = ''; this.kern = false; this.filt = 'all'; this.data = null;
+    this.q = (q.get('q') || '').toLowerCase(); this.kern = q.get('k') === '1'; this.filt = q.get('f') || 'all'; this.data = null;
+    this.sel = new Set();
     el.innerHTML = `
-      <div class="toolbar">
-        <div class="search">${ic('search')}<input class="in" id="ps-q" placeholder="Name, user, command, container…  ( / )"></div>
-        <div class="btn-group" id="ps-f"><button data-f="all" class="on">All</button><button data-f="ctr">Containers</button><button data-f="svc">Services</button><button data-f="usr">User</button></div>
-        <label class="check"><span class="switch"><input type="checkbox" id="ps-k"><i></i></span>Kernel threads</label>
-        <div class="r mute num" id="ps-n"></div>
+      <div class="ph">
+        ${searchBox('ps-q', 'Name, user, command, container…  ( / )', q.get('q') || '')}
+        ${chipBar('ps-f', [['all', 'All'], ['ctr', 'Containers'], ['svc', 'Services'], ['usr', 'User']], this.filt, 'Process type')}
+        <label class="check"><span class="switch"><input type="checkbox" id="ps-k" ${this.kern ? 'checked' : ''}><i></i></span>Kernel threads</label>
+        ${clearBtn('ps-clr')}
+        <div class="r"><span class="mute num" id="ps-n" aria-live="polite"></span>${tblBtn('ps-tt')}</div>
       </div>
-      <div class="card flush"><div class="tbl-wrap" style="max-height:calc(100vh - 200px)"><table class="tbl">
-        <thead><tr>
-          <th data-sort="pid" class="r">PID</th><th data-sort="name">Process</th><th data-sort="user" class="hide-sm">User</th>
-          <th data-sort="cpu">CPU</th><th data-sort="rss">Memory</th><th data-sort="thr" class="r hide-sm">Thr</th>
-          <th data-sort="start" class="hide-sm">Age</th><th class="hide-sm">Command</th><th></th></tr></thead>
-        <tbody id="ps-b"><tr><td colspan="9"><div class="skel"></div><div class="skel"></div><div class="skel"></div></td></tr></tbody></table></div></div>`;
-    const q = $('#ps-q', el);
-    q.oninput = debounce(() => { this.q = q.value.toLowerCase(); this.render(); }, 120);
-    $('#ps-k', el).onchange = e => { this.kern = e.target.checked; this.render(); };
-    $('#ps-f', el).onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; this.filt = b.dataset.f; $$('#ps-f button').forEach(x => x.classList.toggle('on', x === b)); this.render(); };
+      <div id="ps-bulk"></div>
+      <div class="card flush fill"><div class="tbl-wrap"><table class="tbl" id="ps-t">
+        <thead><tr>${selTh('processes')}
+          <th data-sort="pid" class="r">PID</th><th data-sort="name" data-lock>Process</th><th data-sort="user" class="hide-sm">User</th>
+          <th data-sort="cpu">CPU</th><th data-sort="rss">Memory</th><th data-sort="thr" class="r hide-sm">Threads</th>
+          <th data-sort="start" class="hide-sm">Age</th><th class="hide-sm">Command</th><th data-lock><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody id="ps-b">${skelRows(10)}</tbody></table></div></div>`;
+    applyTbl('procs', $('#ps-t', el));
+    const qi = $('#ps-q', el);
+    qi.oninput = debounce(() => { this.q = qi.value.toLowerCase(); this.sync(); }, 120);
+    $('#ps-k', el).onchange = e => { this.kern = e.target.checked; this.sync(); };
+    $('#ps-f', el).onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; this.filt = b.dataset.f; this.sync(); };
+    $('#ps-clr', el).onclick = () => { this.q = ''; qi.value = ''; this.kern = false; $('#ps-k').checked = false; this.filt = 'all'; this.sync(); };
+    $('#ps-tt', el).onclick = e => { e.stopPropagation(); tblMenu(e.currentTarget, 'procs', $('#ps-t')); };
     $('thead', el).onclick = e => {
+      if (e.target.closest('[data-selall]')) { const on = e.target.checked; (this.shown || []).forEach(p => on ? this.sel.add(p.pid) : this.sel.delete(p.pid)); this.render(); return; }
       const th = e.target.closest('[data-sort]'); if (!th) return;
       const k = th.dataset.sort;
       this.sort = this.sort.k === k ? { k, asc: !this.sort.asc } : { k, asc: ['name', 'user', 'pid'].includes(k) };
@@ -1313,14 +1411,39 @@ P.processes = {
     $('#ps-b', el).onclick = e => {
       const tr = e.target.closest('tr[data-pid]');
       if (!tr || !this.data) return;
-      const p = this.data.procs.find(x => x.pid === +tr.dataset.pid);
+      const pid = +tr.dataset.pid;
+      if (e.target.closest('[data-sel]')) { if (e.target.checked) this.sel.add(pid); else this.sel.delete(pid); this.render(); return; }
+      const p = this.data.procs.find(x => x.pid === pid);
       if (!p) return;
       const a = e.target.closest('[data-a]');
       if (a) { e.stopPropagation(); procMenu(a, p); return; }
       procDrawer(p);
     };
+    this.sync(true);
   },
-  async poll() { const d = await api('/api/procs'); if (pageId !== 'processes') return; this.data = d; this.render(); },
+  sync(first) {
+    $$('#ps-f button').forEach(b => b.classList.toggle('on', b.dataset.f === this.filt));
+    $('#ps-clr').classList.toggle('hide', !this.q && !this.kern && this.filt === 'all');
+    setQuery({ q: this.q, f: this.filt === 'all' ? '' : this.filt, k: this.kern ? 1 : '' });
+    if (!first) this.render();
+  },
+  async poll() {
+    try { const d = await api('/api/procs'); if (pageId !== 'processes') return; this.data = d; this.render(); }
+    catch (e) { if (!this.data && $('#ps-b')) { $('#ps-b').innerHTML = `<tr><td colspan="10">${errorState(e.message, 'ps-retry')}</td></tr>`; $('#ps-retry').onclick = () => this.poll(); } throw e; }
+  },
+  bulk() {
+    const procs = () => [...this.sel].map(pid => (this.data.procs.find(p => p.pid === pid) || { pid, name: 'pid ' + pid }));
+    const send = async sig => {
+      const list = procs();
+      if (!await confirmBox(`${sig === 'KILL' ? 'Force kill' : 'Terminate'} ${plural(list.length, 'process')}?`, list.slice(0, 12).map(p => `<span class="chip">${esc(p.name)} · ${p.pid}</span>`).join(' ') + (list.length > 12 ? ` <span class="mute">+${list.length - 12} more</span>` : ''), { ok: sig === 'KILL' ? 'Kill all' : 'Terminate all', danger: true })) return;
+      await runBulk(list.map(p => p.pid), pid => post('/api/procs/signal', { pid, sig }), n => `Sent SIG${sig} to ${plural(n, 'process')}`);
+      this.sel.clear(); this.poll().catch(() => { });
+    };
+    bulkBar($('#ps-bulk'), this.sel.size, 'process', [
+      { label: 'Terminate', icon: 'stop', fn: () => send('TERM') },
+      { label: 'Kill', icon: 'x', cls: 'danger', fn: () => send('KILL') },
+    ], () => { this.sel.clear(); this.render(); });
+  },
   render() {
     if (!this.data) return;
     const d = this.data;
@@ -1331,26 +1454,35 @@ P.processes = {
     if (this.filt === 'usr') list = list.filter(p => !p.unit && !p.ctr && !p.k);
     if (this.q) list = list.filter(p => `${p.name} ${p.user} ${p.cmd} ${p.ctr || ''} ${p.unit || ''} ${p.pid}`.toLowerCase().includes(this.q));
     list.sort((a, b) => { const x = a[k], y = b[k]; const r = typeof x === 'string' ? x.localeCompare(y) : x - y; return asc ? r : -r; });
-    $$('thead th', this.el).forEach(th => { th.classList.toggle('sorted', th.dataset.sort === k); th.classList.toggle('asc', th.dataset.sort === k && asc); });
+    $$('thead th', this.el).forEach(th => { th.classList.toggle('sorted', th.dataset.sort === k); th.classList.toggle('asc', th.dataset.sort === k && asc); if (th.dataset.sort) th.setAttribute('aria-sort', th.dataset.sort === k ? (asc ? 'ascending' : 'descending') : 'none'); });
+    const live = new Set(d.procs.map(p => p.pid));
+    [...this.sel].forEach(pid => { if (!live.has(pid)) this.sel.delete(pid); });
     const tot = d.procs.reduce((s, p) => s + p.cpu, 0);
     $('#ps-n').textContent = `${list.length} shown · ${d.procs.length} total · ΣCPU ${tot.toFixed(0)}%`;
     const maxRss = Math.max(...d.procs.map(p => p.rss), 1);
     const now = Date.now() / 1000;
-    $('#ps-b').innerHTML = list.slice(0, 400).map(p => {
+    const kf = ($('#ps-b tr.kf') || {}).dataset;
+    this.shown = list.slice(0, 400);
+    const sa = $('[data-selall]', this.el);
+    sa.checked = this.shown.length > 0 && this.shown.every(p => this.sel.has(p.pid));
+    sa.indeterminate = !sa.checked && this.shown.some(p => this.sel.has(p.pid));
+    $('#ps-b').innerHTML = this.shown.map(p => {
       const mp = p.rss / maxRss * 100;
-      const tags = (p.ctr ? `<span class="badge acc">${ic('box')}${esc(p.ctr)}</span>` : '') + (p.unit ? `<span class="badge vio">${esc(p.unit.replace(/\.service$/, ''))}</span>` : '');
+      const tags = (p.ctr ? `<span class="badge acc">${ic('box')}${esc(p.ctr)}</span>` : '') + (p.unit ? `<span class="badge mute">${esc(p.unit.replace(/\.service$/, ''))}</span>` : '');
       const st = p.st === 'Z' ? '<span class="badge crit">zombie</span>' : p.st === 'D' ? '<span class="badge warn">disk wait</span>' : p.st === 'T' ? '<span class="badge warn">stopped</span>' : '';
-      return `<tr class="click" data-pid="${p.pid}">
+      const on = this.sel.has(p.pid);
+      return `<tr class="click${on ? ' sel' : ''}${kf && +kf.pid === p.pid ? ' kf' : ''}" data-pid="${p.pid}">${selTd(p.pid, on, p.name)}
         <td class="r mono mute">${p.pid}</td>
-        <td><div class="row" style="gap:7px"><b style="font-weight:600">${esc(p.name)}</b>${tags}${st}</div></td>
+        <td><div class="row" style="gap:var(--space-2)"><b>${esc(p.name)}</b>${tags}${st}</div></td>
         <td class="hide-sm mute">${esc(p.user)}</td>
         <td><div class="cellbar" title="% of one core">${bar(p.cpu, lvl(p.cpu, 60, 90), 'thin')}<span>${p.cpu.toFixed(1)}%</span></div></td>
         <td><div class="cellbar" title="${d.memTotal ? (p.rss / d.memTotal * 100).toFixed(1) + '% of RAM' : ''}">${bar(mp, '', 'thin')}<span>${fmtB(p.rss)}</span></div></td>
         <td class="r hide-sm num mute">${p.thr}</td>
         <td class="hide-sm mute num" style="white-space:nowrap">${fmtDur(now - p.start)}</td>
         <td class="hide-sm"><div class="cmd" title="${esc(p.cmd)}">${esc(p.cmd || '[' + p.name + ']')}</div></td>
-        <td class="acts"><button class="ib" data-a="m" title="Actions">${ic('more')}</button></td></tr>`;
-    }).join('') || `<tr><td colspan="9"><div class="empty">${ic('search')}<b>No matching processes</b></div></td></tr>`;
+        <td class="acts"><button class="ib" data-a="m" aria-label="Actions for ${esc(p.name)}">${ic('more')}</button></td></tr>`;
+    }).join('') || `<tr><td colspan="10"><div class="empty">${ic('search')}<b>No matching processes</b>Try a different filter.</div></td></tr>`;
+    this.bulk();
   },
 };
 
@@ -1423,25 +1555,34 @@ P.docker = {
   every: 3000,
   mount(el, q) {
     this.el = el;
-    this.tab = q.get('tab') || 'containers';
-    this.q = ''; this.state = 'all'; this.d = null; this.img = null;
+    this.tab = ['containers', 'images', 'volumes', 'networks'].includes(q.get('t')) ? q.get('t') : 'containers';
+    this.q = (q.get('q') || '').toLowerCase(); this.state = q.get('s') || 'all';
+    this.shut = new Set(store.get('dk.shut', []));
+    this.sel = new Set();
     el.innerHTML = `
-      <div class="tabs" id="dk-tabs">
-        <button data-t="containers">${ic('box')}Containers <span class="cnt" id="dk-n1"></span></button>
-        <button data-t="images">${ic('layers')}Images <span class="cnt" id="dk-n2"></span></button>
-        <button data-t="volumes">${ic('disk')}Volumes <span class="cnt" id="dk-n3"></span></button>
-        <button data-t="networks">${ic('wifi')}Networks <span class="cnt" id="dk-n4"></span></button>
+      <div class="ph">
+        <div class="tabs" id="dk-tabs" aria-label="Docker objects">
+          <button data-t="containers">${ic('box')}Containers <span class="cnt" id="dk-n1"></span></button>
+          <button data-t="images">${ic('layers')}Images <span class="cnt" id="dk-n2"></span></button>
+          <button data-t="volumes">${ic('disk')}Volumes <span class="cnt" id="dk-n3"></span></button>
+          <button data-t="networks">${ic('wifi')}Networks <span class="cnt" id="dk-n4"></span></button>
+        </div>
+        <div class="r"><button class="btn sm" id="dk-prune">${ic('trash')}Clean up…</button></div>
       </div>
       <div class="toolbar">
-        <div class="search">${ic('search')}<input class="in" id="dk-q" placeholder="Filter…  ( / )"></div>
-        <div class="btn-group" id="dk-st"><button data-s="all" class="on">All</button><button data-s="running">Running</button><button data-s="stopped">Stopped</button></div>
-        <div class="r"><button class="btn" id="dk-prune">${ic('trash')}Clean up</button></div>
+        ${searchBox('dk-q', 'Filter…  ( / )', q.get('q') || '')}
+        ${chipBar('dk-st', [['all', 'All'], ['running', 'Running'], ['stopped', 'Stopped']], this.state, 'Container state')}
+        ${clearBtn('dk-clr')}
+        <div class="r"><span class="mute num" id="dk-n" aria-live="polite"></span>${tblBtn('dk-tt')}</div>
       </div>
-      <div id="dk-body"><div class="ctrs">${'<div class="card"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>'.repeat(3)}</div></div>`;
-    $('#dk-tabs', el).onclick = e => { const b = e.target.closest('[data-t]'); if (b) { this.tab = b.dataset.t; this.syncTabs(); this.render(); this.poll().catch(() => { }); } };
-    $('#dk-q', el).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.render(); }, 120);
-    $('#dk-st', el).onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; this.state = b.dataset.s; $$('#dk-st button').forEach(x => x.classList.toggle('on', x === b)); this.render(); };
+      <div id="dk-bulk"></div>
+      <div class="card flush fill" id="dk-body"><div class="card-b" style="padding:var(--space-4)">${'<div class="skel"></div>'.repeat(5)}</div></div>`;
+    $('#dk-tabs', el).onclick = e => { const b = e.target.closest('[data-t]'); if (b) { this.tab = b.dataset.t; this.sel.clear(); this.syncTabs(); this.render(); this.poll().catch(() => { }); } };
+    $('#dk-q', el).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.syncTabs(); this.render(); }, 120);
+    $('#dk-st', el).onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; this.state = b.dataset.f; this.syncTabs(); this.render(); };
+    $('#dk-clr', el).onclick = () => { this.q = ''; $('#dk-q').value = ''; this.state = 'all'; this.syncTabs(); this.render(); };
     $('#dk-prune', el).onclick = e => { e.stopPropagation(); this.pruneMenu(e.currentTarget); };
+    $('#dk-tt', el).onclick = e => { e.stopPropagation(); const t = $('#dk-body table'); if (t) tblMenu(e.currentTarget, 'docker-' + this.tab, t); };
     $('#dk-body', el).onclick = e => this.click(e);
     $('#dk-body', el).onchange = e => {
       const s = e.target.closest('select[data-policy]');
@@ -1451,20 +1592,32 @@ P.docker = {
   },
   syncTabs() {
     $$('#dk-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === this.tab));
+    $$('#dk-st button').forEach(b => b.classList.toggle('on', b.dataset.f === this.state));
     $('#dk-st').classList.toggle('hide', this.tab !== 'containers');
+    $('#dk-clr').classList.toggle('hide', !this.q && this.state === 'all');
+    setQuery({ t: this.tab === 'containers' ? '' : this.tab, q: this.q, s: this.state === 'all' || this.tab !== 'containers' ? '' : this.state });
   },
   async poll() {
-    if (this.tab === 'containers') {
-      const d = await api('/api/docker');
-      if (pageId !== 'docker') return;
-      this.d = d;
-      if (this.d.available) this.d.containers.forEach(c => { if (c.state === 'running') pushMap(ctrHist, c.id, c.cpu, 40); });
-    } else {
-      const img = await api('/api/docker/images');
-      if (pageId !== 'docker') return;
-      this.img = img;
+    try {
+      if (this.tab === 'containers') {
+        const d = await api('/api/docker');
+        if (pageId !== 'docker') return;
+        this.d = d;
+        if (this.d.available) this.d.containers.forEach(c => { if (c.state === 'running') pushMap(ctrHist, c.id, c.cpu, 40); });
+      } else {
+        const img = await api('/api/docker/images');
+        if (pageId !== 'docker') return;
+        this.img = img;
+      }
+      this.render();
+    } catch (e) {
+      const body = $('#dk-body');
+      if (body && !(this.tab === 'containers' ? this.d : this.img)) { body.innerHTML = errorState(e.message, 'dk-retry'); $('#dk-retry').onclick = () => this.poll().catch(() => { }); }
+      throw e;
     }
-    this.render();
+  },
+  table(head, rows, empty) {
+    return `<div class="tbl-wrap"><table class="tbl" id="dk-t"><thead><tr>${head}</tr></thead><tbody>${rows || `<tr><td colspan="12">${empty}</td></tr>`}</tbody></table></div>`;
   },
   render() {
     const body = $('#dk-body');
@@ -1472,34 +1625,39 @@ P.docker = {
     const ae = document.activeElement;
     if (ae && body.contains(ae) && ae.tagName === 'SELECT') return; // don't yank an open dropdown
     if (this.d && !this.d.available) {
-      body.innerHTML = `<div class="card empty">${ic('box')}<b>Docker isn't reachable</b>${esc(this.d.error || '')}<br><span class="mute">Is Docker installed, and is iseall running as root?</span></div>`;
+      body.innerHTML = `<div class="empty">${ic('box')}<b>Docker isn't reachable</b>${esc(this.d.error || '')}<span>Is Docker installed, and is iseall running as root?</span></div>`;
+      $('#dk-n').textContent = '';
       return;
     }
     if (this.d) $('#dk-n1').textContent = this.d.containers.length;
     if (this.img) { $('#dk-n2').textContent = this.img.images.length; $('#dk-n3').textContent = (this.img.volumes || []).length; $('#dk-n4').textContent = (this.img.networks || []).length; }
-    if (this.tab === 'containers') return this.renderCtrs(body);
-    if (!this.img) { body.innerHTML = '<div class="card"><div class="skel"></div><div class="skel"></div></div>'; return; }
+    if (this.tab === 'containers') { this.renderCtrs(body); applyTbl('docker-containers', $('#dk-t')); return; }
+    bulkBar($('#dk-bulk'), 0);
+    if (!this.img) { body.innerHTML = `<div class="card-b" style="padding:var(--space-4)">${'<div class="skel"></div>'.repeat(4)}</div>`; return; }
     const q = this.q;
     if (this.tab === 'images') {
       const imgs = this.img.images.filter(i => !q || (i.tags || []).join(' ').toLowerCase().includes(q) || i.id.includes(q)).sort((a, b) => b.size - a.size);
-      const total = imgs.reduce((s, i) => s + i.size, 0);
-      body.innerHTML = `<div class="card flush"><div class="card-h"><h3>${plural(imgs.length, 'image')} · ${fmtB(total)}</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Repository : tag</th><th>ID</th><th class="r">Size</th><th>Created</th><th>In use</th><th></th></tr></thead><tbody>
-        ${imgs.map(i => `<tr><td>${(i.tags || ['<none>']).map(t => `<div class="mono">${esc(t)}</div>`).join('')}</td><td class="mono mute">${esc(i.id.replace('sha256:', '').slice(0, 12))}</td>
+      $('#dk-n').textContent = `${plural(imgs.length, 'image')} · ${fmtB(imgs.reduce((s, i) => s + i.size, 0))}`;
+      body.innerHTML = this.table(`<th data-lock>Repository : tag</th><th>ID</th><th class="r">Size</th><th>Created</th><th>In use</th><th data-lock><span class="sr-only">Actions</span></th>`,
+        imgs.map(i => `<tr><td>${(i.tags || ['<none>']).map(t => `<div class="mono">${esc(t)}</div>`).join('')}</td><td class="mono mute">${esc(i.id.replace('sha256:', '').slice(0, 12))}</td>
           <td class="r num">${fmtB(i.size)}</td><td class="mute">${ago(i.created)}</td>
           <td>${i.used ? `<span class="badge ok">${plural(i.used, 'container')}</span>` : '<span class="badge mute">unused</span>'}</td>
-          <td class="acts"><button class="ib crit" data-a="rmi" data-id="${esc(i.id)}" data-n="${esc((i.tags || [i.id])[0])}" title="Remove image">${ic('trash')}</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No images</td></tr>'}
-      </tbody></table></div></div>`;
+          <td class="acts"><button class="ib crit" data-a="rmi" data-id="${esc(i.id)}" data-n="${esc((i.tags || [i.id])[0])}" aria-label="Remove image ${esc((i.tags || [i.id])[0])}" data-tip="Remove image">${ic('trash')}</button></td></tr>`).join(''),
+        `<div class="empty">${ic('layers')}<b>No images</b></div>`);
     } else if (this.tab === 'volumes') {
       const v = (this.img.volumes || []).filter(x => !q || x.Name.toLowerCase().includes(q));
-      body.innerHTML = `<div class="card flush"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Driver</th><th>Mountpoint</th><th>Created</th></tr></thead><tbody>
-        ${v.map(x => `<tr><td class="mono" title="${esc(x.Name)}">${esc(x.Name.length > 40 ? x.Name.slice(0, 12) + '…' : x.Name)}</td><td>${esc(x.Driver)}</td><td class="mono mute">${esc(x.Mountpoint)}</td><td class="mute">${esc((x.CreatedAt || '').slice(0, 10))}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No volumes</td></tr>'}
-      </tbody></table></div></div>`;
+      $('#dk-n').textContent = plural(v.length, 'volume');
+      body.innerHTML = this.table(`<th data-lock>Name</th><th>Driver</th><th>Mountpoint</th><th>Created</th>`,
+        v.map(x => `<tr><td class="mono" title="${esc(x.Name)}">${esc(x.Name.length > 40 ? x.Name.slice(0, 12) + '…' : x.Name)}</td><td>${esc(x.Driver)}</td><td class="mono mute">${esc(x.Mountpoint)}</td><td class="mute">${esc((x.CreatedAt || '').slice(0, 10))}</td></tr>`).join(''),
+        `<div class="empty">${ic('disk')}<b>No volumes</b></div>`);
     } else {
       const n = (this.img.networks || []).filter(x => !q || x.Name.toLowerCase().includes(q));
-      body.innerHTML = `<div class="card flush"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Driver</th><th>Scope</th><th>Subnet</th><th>ID</th></tr></thead><tbody>
-        ${n.map(x => `<tr><td><b>${esc(x.Name)}</b></td><td>${esc(x.Driver)}</td><td class="mute">${esc(x.Scope)}</td><td class="mono">${esc(((x.IPAM || {}).Config || []).map(c => c.Subnet).join(', ') || '—')}</td><td class="mono mute">${esc((x.Id || '').slice(0, 12))}</td></tr>`).join('')}
-      </tbody></table></div></div>`;
+      $('#dk-n').textContent = plural(n.length, 'network');
+      body.innerHTML = this.table(`<th data-lock>Name</th><th>Driver</th><th>Scope</th><th>Subnet</th><th>ID</th>`,
+        n.map(x => `<tr><td><b>${esc(x.Name)}</b></td><td>${esc(x.Driver)}</td><td class="mute">${esc(x.Scope)}</td><td class="mono">${esc(((x.IPAM || {}).Config || []).map(c => c.Subnet).join(', ') || '—')}</td><td class="mono mute">${esc((x.Id || '').slice(0, 12))}</td></tr>`).join(''),
+        `<div class="empty">${ic('wifi')}<b>No networks</b></div>`);
     }
+    applyTbl('docker-' + this.tab, $('#dk-t'));
   },
   renderCtrs(body) {
     if (!this.d) return;
@@ -1508,58 +1666,78 @@ P.docker = {
     if (this.state === 'running') cs = cs.filter(c => c.state === 'running');
     if (this.state === 'stopped') cs = cs.filter(c => c.state !== 'running');
     if (q) cs = cs.filter(c => `${c.name} ${c.image} ${c.project || ''} ${(c.ports || []).join(' ')}`.toLowerCase().includes(q));
-    if (!cs.length) { body.innerHTML = `<div class="card empty">${ic('box')}<b>No containers</b>${this.d.containers.length ? 'Nothing matches the filter.' : 'Start something with docker run or docker compose.'}</div>`; return; }
+    const ids = new Set(this.d.containers.map(c => c.id));
+    [...this.sel].forEach(id => { if (!ids.has(id)) this.sel.delete(id); });
+    this.shown = cs;
+    $('#dk-n').textContent = `${this.d.containers.filter(c => c.state === 'running').length}/${this.d.containers.length} running`;
+    if (!cs.length) { body.innerHTML = `<div class="empty">${ic('box')}<b>No containers</b>${this.d.containers.length ? 'Nothing matches the filter.' : 'Start something with docker run or docker compose.'}</div>`; this.bulk(); return; }
     const groups = new Map();
     cs.forEach(c => { const k = c.project || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); });
     const host = location.hostname;
-    let html = '';
+    const memT = S.s ? S.s.memT : 0;
+    let rows = '';
     for (const [proj, list] of groups) {
       const run = list.filter(c => c.state === 'running').length;
-      html += `<div class="stack"><div class="stack-h">
-        <h4>${proj ? ic('layers') + esc(proj) : ic('box') + 'Standalone'}</h4><span class="badge ${run === list.length ? 'ok' : run ? 'warn' : 'mute'}">${run}/${list.length} running</span>
-        ${proj && this.d.cli ? `<div class="row" style="margin-left:auto;gap:6px">
-          <button class="btn sm" data-stack="update" data-p="${esc(proj)}" title="docker compose pull && up -d">${ic('download')}Update</button>
-          <button class="btn sm" data-stack="restart" data-p="${esc(proj)}">${ic('restart')}Restart</button>
-          <button class="btn sm" data-stack="${run ? 'stop' : 'up'}" data-p="${esc(proj)}">${ic(run ? 'stop' : 'play')}${run ? 'Stop' : 'Up'}</button>
-          <button class="ib" data-stackmenu data-p="${esc(proj)}">${ic('more')}</button></div>` : ''}
-      </div><div class="ctrs">`;
+      const shut = this.shut.has(proj);
+      const pn = proj ? esc(proj) : 'Standalone';
+      rows += `<tr class="group"><td colspan="12"><div class="row">
+        <button class="stog" data-tog="${esc(proj)}" aria-expanded="${!shut}">${ic('chev')}${proj ? ic('layers') : ic('box')}<span>${pn}</span></button>
+        <span class="badge ${run === list.length ? 'ok' : run ? 'warn' : 'mute'}">${run}/${list.length} running</span>
+        ${proj && this.d.cli ? `<div class="row" style="margin-left:auto;gap:var(--space-1)">
+          <button class="btn sm ghost" data-stack="update" data-p="${esc(proj)}" data-tip="docker compose pull && up -d">${ic('download')}Update</button>
+          <button class="btn sm ghost" data-stack="restart" data-p="${esc(proj)}">${ic('restart')}Restart</button>
+          <button class="btn sm ghost" data-stack="${run ? 'stop' : 'up'}" data-p="${esc(proj)}">${ic(run ? 'stop' : 'play')}${run ? 'Stop' : 'Up'}</button>
+          <button class="ib" data-stackmenu data-p="${esc(proj)}" aria-label="More actions for stack ${pn}">${ic('more')}</button></div>` : ''}
+      </div></td></tr>`;
+      if (shut) continue;
       for (const c of list) {
         const on = c.state === 'running';
-        const dotc = c.health === 'unhealthy' || c.state === 'restarting' ? 'crit' : on ? (c.health === 'starting' ? 'warn' : 'ok') : c.state === 'paused' ? 'warn' : '';
-        const memT = S.s ? S.s.memT : 0;
+        const lv = c.health === 'unhealthy' || c.state === 'restarting' ? 'crit' : on ? (c.health === 'starting' ? 'warn' : 'ok') : c.state === 'paused' ? 'warn' : 'mute';
         const mp = c.memLimit ? c.mem / c.memLimit * 100 : memT ? c.mem / memT * 100 : 0;
         const ports = (c.ports || []).map(p => {
           const m = p.match(/^(\d+)→\d+\/tcp$/);
-          return m ? `<a class="chip" href="http://${esc(host)}:${m[1]}" target="_blank" rel="noopener" title="Open in a new tab">${esc(p)}${ic('ext')}</a>` : `<span class="chip">${esc(p)}</span>`;
-        }).join('');
-        html += `<div class="card ctr ${on ? '' : 'off'}" data-id="${esc(c.id)}">
-          <div class="row" style="align-items:flex-start">
-            <span class="dot ${dotc} ${on ? 'pulse' : ''}" style="margin-top:7px"></span>
-            <div class="grow"><div class="nm trunc">${esc(c.name)}</div><div class="img trunc" title="${esc(c.image)}">${esc(c.image)}</div></div>
-            ${c.health ? `<span class="badge ${c.health === 'healthy' ? 'ok' : c.health === 'unhealthy' ? 'crit' : 'warn'}">${esc(c.health)}</span>` : ''}
-          </div>
-          <div class="mute" style="font-size:12px">${esc(c.status)}</div>
-          ${on ? `<div class="stats">
-            <div><div class="label"><span>CPU</span><b class="num" style="color:var(--color-text)">${c.cpu.toFixed(1)}%</b></div><canvas class="spark" data-spark="${esc(c.id)}"></canvas></div>
-            <div><div class="label"><span>Memory</span><b class="num" style="color:var(--color-text)">${fmtB(c.mem)}</b></div>${bar(mp, lvl(mp, 75, 90))}<div class="label" style="margin-top:5px">${c.memLimit ? 'of ' + fmtB(c.memLimit) + ' limit' : 'no limit'}</div></div>
-          </div>` : ''}
-          ${ports ? `<div class="chips">${ports}</div>` : ''}
-          <div class="foot">
-            ${on ? `<button class="ib warn" data-a="stop" title="Stop">${ic('stop')}</button>` : `<button class="ib ok" data-a="start" title="Start">${ic('play')}</button>`}
-            <button class="ib" data-a="restart" title="Restart">${ic('restart')}</button>
-            <button class="ib" data-a="logs" title="Logs">${ic('list')}</button>
-            <button class="ib" data-a="shell" title="Shell" ${on ? '' : 'disabled'}>${ic('term')}</button>
-            <button class="ib" data-a="inspect" title="Inspect">${ic('info')}</button>
-            <button class="ib" data-a="more" title="More">${ic('more')}</button>
-            <label class="bootsel" title="Restart policy — whether this container comes back after a reboot">${ic('power')}${policySelect(c.id, c.policy)}</label>
-          </div></div>`;
+          return m ? `<a class="chip" href="http://${esc(host)}:${m[1]}" target="_blank" rel="noopener" data-tip="Open in a new tab">${esc(p)}${ic('ext')}</a>` : `<span class="chip">${esc(p)}</span>`;
+        }).join(' ');
+        const sel = this.sel.has(c.id);
+        rows += `<tr class="click${sel ? ' sel' : ''}" data-id="${esc(c.id)}">${selTd(c.id, sel, c.name)}
+          <td><div class="trunc"><b>${esc(c.name)}</b></div><div class="sub trunc mono" style="max-width:320px" title="${esc(c.image)}">${esc(c.image)}</div></td>
+          <td><span class="badge ${lv}">${esc(c.health && on ? c.health : c.state)}</span><div class="sub trunc" style="max-width:180px" title="${esc(c.status)}">${esc(c.status)}</div></td>
+          <td>${on ? `<div class="row" style="gap:var(--space-2)"><canvas class="spark" data-spark="${esc(c.id)}" style="width:72px;height:22px" aria-hidden="true"></canvas><span class="num">${c.cpu.toFixed(1)}%</span></div>` : '<span class="mute">—</span>'}</td>
+          <td>${on ? `<div class="cellbar" title="${c.memLimit ? 'of ' + fmtB(c.memLimit) + ' limit' : 'no memory limit'}">${bar(mp, lvl(mp, 75, 90), 'thin')}<span>${fmtB(c.mem)}</span></div>` : '<span class="mute">—</span>'}</td>
+          <td class="hide-sm"><div class="chips">${ports || '<span class="mute">—</span>'}</div></td>
+          <td class="hide-sm"><label class="sr-only" for="pol-${esc(c.id)}">Restart policy for ${esc(c.name)}</label>${policySelect(c.id, c.policy).replace('<select', `<select id="pol-${esc(c.id)}"`)}</td>
+          <td class="acts">
+            ${on ? `<button class="ib" data-a="stop" aria-label="Stop ${esc(c.name)}" data-tip="Stop">${ic('stop')}</button>` : `<button class="ib ok" data-a="start" aria-label="Start ${esc(c.name)}" data-tip="Start">${ic('play')}</button>`}
+            <button class="ib" data-a="logs" aria-label="Logs for ${esc(c.name)}" data-tip="Logs">${ic('list')}</button>
+            <button class="ib" data-a="more" aria-label="More actions for ${esc(c.name)}">${ic('more')}</button></td></tr>`;
       }
-      html += '</div></div>';
     }
-    body.innerHTML = html;
+    const kf = ($('#dk-body tr.kf') || {}).dataset;
+    body.innerHTML = this.table(`${selTh('containers')}<th data-lock>Container</th><th>State</th><th>CPU</th><th>Memory</th><th class="hide-sm">Ports</th><th class="hide-sm" data-col="Restart policy" data-tip="Restart policy: whether the container comes back after a reboot">Boot</th><th data-lock><span class="sr-only">Actions</span></th>`, rows, '');
+    if (kf) { const r = $(`#dk-body tr[data-id="${CSS.escape(kf.id || '')}"]`); r && r.classList.add('kf'); }
+    const sa = $('[data-selall]', body);
+    sa.checked = cs.length > 0 && cs.every(c => this.sel.has(c.id));
+    sa.indeterminate = !sa.checked && cs.some(c => this.sel.has(c.id));
     $$('canvas[data-spark]', body).forEach(cv => spark(cv, ctrHist[cv.dataset.spark], '--chart-1'));
+    this.bulk();
+  },
+  bulk() {
+    if (this.tab !== 'containers') return bulkBar($('#dk-bulk'), 0);
+    const run = async (action, label) => {
+      const list = [...this.sel].map(id => this.d.containers.find(c => c.id === id)).filter(Boolean);
+      await runBulk(list.map(c => c.id), id => post(`/api/docker/c/${id}/${action}`), n => `${label} ${plural(n, 'container')}`);
+      this.sel.clear(); this.poll().catch(() => { });
+    };
+    bulkBar($('#dk-bulk'), this.sel.size, 'container', [
+      { label: 'Start', icon: 'play', fn: () => run('start', 'Started') },
+      { label: 'Stop', icon: 'stop', fn: () => run('stop', 'Stopped') },
+      { label: 'Restart', icon: 'restart', fn: () => run('restart', 'Restarted') },
+    ], () => { this.sel.clear(); this.render(); });
   },
   async click(e) {
+    const tg = e.target.closest('[data-tog]');
+    if (tg) { const p = tg.dataset.tog; if (this.shut.has(p)) this.shut.delete(p); else this.shut.add(p); store.set('dk.shut', [...this.shut]); this.render(); return; }
+    if (e.target.closest('[data-selall]')) { const on = e.target.checked; (this.shown || []).forEach(c => on ? this.sel.add(c.id) : this.sel.delete(c.id)); this.render(); return; }
     const st = e.target.closest('[data-stack]');
     if (st) return this.stack(st.dataset.p, st.dataset.stack);
     const sm = e.target.closest('[data-stackmenu]');
@@ -1573,22 +1751,24 @@ P.docker = {
         { label: 'Down (remove containers)', icon: 'trash', cls: 'crit', fn: () => this.stack(sm.dataset.p, 'down') },
       ]);
     }
+    const tr = e.target.closest('tr[data-id]');
+    if (tr && e.target.closest('[data-sel]')) { if (e.target.checked) this.sel.add(tr.dataset.id); else this.sel.delete(tr.dataset.id); this.render(); return; }
+    if (e.target.closest('select, .chip, a')) return;
     const b = e.target.closest('[data-a]');
-    if (!b) return;
-    if (b.dataset.a === 'rmi') {
+    if (b && b.dataset.a === 'rmi') {
       if (await confirmBox('Remove image?', `<span class="mono">${esc(b.dataset.n)}</span>`, { ok: 'Remove', danger: true }))
         act(() => post('/api/docker/images/remove', { id: b.dataset.id }), 'Image removed').then(() => this.poll()).catch(() => { });
       return;
     }
-    const card = b.closest('[data-id]');
-    const c = card && this.d && this.d.containers.find(x => x.id === card.dataset.id);
+    const c = tr && this.d && this.d.containers.find(x => x.id === tr.dataset.id);
     if (!c) return;
+    if (!b) return ctrInspect(c);
     if (b.dataset.a === 'more') e.stopPropagation();
     ctrAction(c, b.dataset.a, b, () => this.poll().catch(() => { }));
   },
   async stack(proj, action) {
     if (action === 'down' && !(await confirmBox(`Take down “${esc(proj)}”?`, 'Every container in the stack is stopped and <b>removed</b>. Volumes are kept.', { ok: 'Down', danger: true }))) return;
-    const o = drawer({ title: `${esc(proj)} <span class="mute" style="font-weight:400">compose ${esc(action)}</span>`, sub: 'Streaming output…', body: '<pre class="out" style="max-height:none;min-height:60vh"></pre>' });
+    const o = drawer({ title: `${esc(proj)} <span class="mute" style="font-weight:400">compose ${esc(action)}</span>`, sub: 'Streaming output…', body: '<pre class="out" style="max-height:none;min-height:60vh" aria-live="polite"></pre>' });
     const pre = $('pre', o.body);
     try {
       await streamText('/api/docker/stack', { project: proj, action }, t => { pre.textContent += t; pre.scrollTop = pre.scrollHeight; });
@@ -1617,7 +1797,12 @@ P.docker = {
 };
 
 function ctrAction(c, a, anchor, after) {
-  const call = (action, msg) => act(() => post(`/api/docker/c/${c.id}/${action}`), msg).then(after, () => { });
+  const UNDO = { start: 'stop', stop: 'start', pause: 'unpause', unpause: 'pause' };
+  const call = (action, msg) => act(() => post(`/api/docker/c/${c.id}/${action}`)).then(() => {
+    const inv = UNDO[action];
+    toast(msg, 'ok', 3500, inv ? { label: 'Undo', fn: () => ctrAction(c, inv, null, after) } : null);
+    after();
+  }, () => { });
   switch (a) {
     case 'start': return call('start', `${c.name} started`);
     case 'stop': return call('stop', `${c.name} stopped`);
@@ -1625,12 +1810,19 @@ function ctrAction(c, a, anchor, after) {
     case 'logs': return ctrLogs(c);
     case 'shell': return openTerminal({ ctr: c.id, name: c.name });
     case 'inspect': return ctrInspect(c);
+    case 'unpause': return call('unpause', `${c.name} unpaused`);
+    case 'pause': return call('pause', `${c.name} paused`);
     case 'more': return showMenu(anchor, [
-      c.state === 'paused' ? { label: 'Unpause', icon: 'play', fn: () => call('unpause', 'Unpaused') } : { label: 'Pause', icon: 'pause', fn: () => call('pause', 'Paused') },
+      { label: 'Inspect', icon: 'info', fn: () => ctrInspect(c) },
+      { label: 'Logs', icon: 'list', fn: () => ctrLogs(c) },
+      c.state === 'running' ? { label: 'Open a shell', icon: 'term', fn: () => openTerminal({ ctr: c.id, name: c.name }) } : null,
+      '-',
+      { label: 'Restart', icon: 'restart', fn: () => call('restart', `${c.name} restarted`) },
+      c.state === 'paused' ? { label: 'Unpause', icon: 'play', fn: () => call('unpause', `${c.name} unpaused`) } : { label: 'Pause', icon: 'pause', fn: () => call('pause', `${c.name} paused`) },
       { label: 'Kill', icon: 'zap', fn: () => call('kill', 'Killed') },
       '-',
       { label: 'Remove container', icon: 'trash', cls: 'crit', fn: async () => { if (await confirmBox(`Remove ${esc(c.name)}?`, 'The container is force-removed. Named volumes are kept.', { ok: 'Remove', danger: true })) call('remove', 'Removed'); } },
-    ]);
+    ].filter(Boolean));
   }
 }
 
@@ -1711,21 +1903,29 @@ P.services = {
   every: 4000,
   mount(el, q) {
     this.el = el;
-    this.q = '';
     this.f = q.get('f') || 'running';
+    this.q = (q.get('q') || '').toLowerCase();
+    this.sel = new Set();
     el.innerHTML = `
-      <div class="toolbar">
-        <div class="search">${ic('search')}<input class="in" id="sv-q" placeholder="Filter services…  ( / )"></div>
-        <div class="btn-group" id="sv-f">${[['running', 'Running'], ['failed', 'Failed'], ['enabled', 'Start at boot'], ['disabled', 'Disabled'], ['mine', 'Startup apps'], ['all', 'All']].map(([k, l]) => `<button data-f="${k}">${l}</button>`).join('')}</div>
-        <div class="r mute num" id="sv-n"></div>
+      <div class="ph">
+        ${searchBox('sv-q', 'Filter services…  ( / )', q.get('q') || '')}
+        <div id="sv-fw"></div>
+        ${clearBtn('sv-clr')}
+        <div class="r"><span class="mute num" id="sv-n" aria-live="polite"></span>${tblBtn('sv-tt')}</div>
       </div>
-      <div class="card flush"><div class="tbl-wrap" style="max-height:calc(100vh - 200px)"><table class="tbl"><thead><tr>
-        <th>Service</th><th>State</th><th title="Start at boot">Boot</th><th class="hide-sm">CPU</th><th class="hide-sm r">Memory</th><th class="hide-sm r">Tasks</th><th></th></tr></thead>
-        <tbody id="sv-b"><tr><td colspan="7"><div class="skel"></div><div class="skel"></div></td></tr></tbody></table></div></div>`;
-    $('#sv-q', el).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.render(); }, 120);
-    $('#sv-f', el).onclick = e => { const b = e.target.closest('[data-f]'); if (b) { this.f = b.dataset.f; this.render(); } };
+      <div id="sv-bulk"></div>
+      <div class="card flush fill"><div class="tbl-wrap"><table class="tbl" id="sv-t"><thead><tr>${selTh('services')}
+        <th data-lock>Service</th><th>State</th><th data-col="Start at boot">Boot</th><th class="hide-sm">CPU</th><th class="hide-sm r">Memory</th><th class="hide-sm r">Tasks</th><th data-lock><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody id="sv-b">${skelRows(8)}</tbody></table></div></div>`;
+    applyTbl('services', $('#sv-t', el));
+    $('#sv-q', el).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.sync(); }, 120);
+    $('#sv-fw', el).onclick = e => { const b = e.target.closest('[data-f]'); if (b) { this.f = b.dataset.f; this.sync(); } };
+    $('#sv-clr', el).onclick = () => { this.q = ''; $('#sv-q').value = ''; this.f = 'running'; this.sync(); };
+    $('#sv-tt', el).onclick = e => { e.stopPropagation(); tblMenu(e.currentTarget, 'services', $('#sv-t')); };
+    $('thead', el).onclick = e => { if (e.target.closest('[data-selall]')) { const on = e.target.checked; (this.shown || []).forEach(s => on ? this.sel.add(s.unit) : this.sel.delete(s.unit)); this.render(); } };
     $('#sv-b', el).onclick = e => {
       const tr = e.target.closest('tr[data-u]'); if (!tr || !this.d) return;
+      if (e.target.closest('[data-sel]')) { if (e.target.checked) this.sel.add(tr.dataset.u); else this.sel.delete(tr.dataset.u); this.render(); return; }
       const s = this.d.find(x => x.unit === tr.dataset.u); if (!s) return;
       const b = e.target.closest('[data-a]');
       if (b) { e.stopPropagation(); svcAction(s, b.dataset.a, b, () => this.poll().catch(() => { })); return; }
@@ -1737,13 +1937,40 @@ P.services = {
       const s = this.d.find(x => x.unit === t.dataset.boot);
       svcAction(s, t.checked ? 'enable' : 'disable', null, () => this.poll().catch(() => { }));
     };
+    this.sync(true);
   },
-  async poll() { const d = await api('/api/services'); if (pageId !== 'services') return; this.d = d; this.render(); },
+  sync(first) {
+    $('#sv-clr').classList.toggle('hide', !this.q && this.f === 'running');
+    setQuery({ f: this.f === 'running' ? '' : this.f, q: this.q });
+    if (!first) this.render();
+  },
+  async poll() {
+    try { const d = await api('/api/services'); if (pageId !== 'services') return; this.d = d; this.render(); }
+    catch (e) { if (!this.d && $('#sv-b')) { $('#sv-b').innerHTML = `<tr><td colspan="8">${errorState(e.message, 'sv-retry')}</td></tr>`; $('#sv-retry').onclick = () => this.poll().catch(() => { }); } throw e; }
+  },
+  bulk() {
+    const units = () => [...this.sel].map(u => this.d.find(s => s.unit === u)).filter(Boolean);
+    const run = async (action, label) => {
+      const list = units();
+      const crit = list.filter(s => CRITICAL_UNITS.test(s.unit));
+      if (['stop', 'restart', 'disable'].includes(action) && crit.length && !await confirmBox(`${label} ${plural(list.length, 'service')}?`, `This includes core system services (${crit.map(s => `<b>${esc(s.unit)}</b>`).join(', ')}). Stopping them may cut off remote access.`, { ok: label, danger: true })) return;
+      await runBulk(list.map(s => s.unit), u => post(`/api/services/${encodeURIComponent(u)}/${action}`), n => `${label}: ${plural(n, 'service')}`);
+      this.sel.clear(); this.poll().catch(() => { });
+    };
+    bulkBar($('#sv-bulk'), this.sel.size, 'service', [
+      { label: 'Restart', icon: 'restart', fn: () => run('restart', 'Restarted') },
+      { label: 'Start', icon: 'play', fn: () => run('start', 'Started') },
+      { label: 'Stop', icon: 'stop', fn: () => run('stop', 'Stopped') },
+      { label: 'Start at boot', icon: 'power', fn: () => run('enable', 'Enabled at boot') },
+      { label: 'Don\'t start at boot', icon: 'x', fn: () => run('disable', 'Disabled at boot') },
+    ], () => { this.sel.clear(); this.render(); });
+  },
   render() {
-    $$('#sv-f button').forEach(b => b.classList.toggle('on', b.dataset.f === this.f));
     if (!this.d) return;
-    const f = this.f, q = this.q;
-    let list = this.d.filter(s => {
+    const f = this.f, q = this.q, D = this.d;
+    const n = { running: D.filter(s => ['active', 'activating', 'reloading'].includes(s.active)).length, failed: D.filter(s => s.active === 'failed').length, enabled: D.filter(s => s.file === 'enabled').length, mine: D.filter(s => s.mine).length };
+    $('#sv-fw').innerHTML = chipBar('sv-f', [['running', 'Running', n.running], ['failed', n.failed ? `<span class="crit-t">Failed</span>` : 'Failed', n.failed], ['enabled', 'Start at boot', n.enabled], ['disabled', 'Disabled'], ['mine', 'Startup apps', n.mine || ''], ['all', 'All', D.length]], f, 'Service state');
+    let list = D.filter(s => {
       if (f === 'running') return ['active', 'activating', 'reloading'].includes(s.active);
       if (f === 'failed') return s.active === 'failed';
       if (f === 'enabled') return s.file === 'enabled';
@@ -1752,27 +1979,34 @@ P.services = {
       return true;
     });
     if (q) list = list.filter(s => (s.unit + ' ' + s.desc).toLowerCase().includes(q));
-    const failed = this.d.filter(s => s.active === 'failed').length;
-    $('#sv-n').innerHTML = `${list.length} shown · ${this.d.filter(s => s.active === 'active').length} active${failed ? ` · <span class="crit-t">${failed} failed</span>` : ''}`;
+    const all = new Set(D.map(s => s.unit));
+    [...this.sel].forEach(u => { if (!all.has(u)) this.sel.delete(u); });
+    $('#sv-n').textContent = `${list.length} shown · ${D.filter(s => s.active === 'active').length} active`;
+    this.shown = list;
+    const sa = $('[data-selall]', this.el);
+    sa.checked = list.length > 0 && list.every(s => this.sel.has(s.unit));
+    sa.indeterminate = !sa.checked && list.some(s => this.sel.has(s.unit));
+    const kf = ($('#sv-b tr.kf') || {}).dataset;
     $('#sv-b').innerHTML = list.map(s => {
       const on = s.active === 'active';
-      const dot = s.active === 'failed' ? 'crit' : on ? 'ok' : s.active === 'activating' ? 'warn' : '';
+      const lv = s.active === 'failed' ? 'crit' : on ? 'ok' : s.active === 'activating' ? 'warn' : 'mute';
+      const name = s.unit.replace(/\.service$/, '');
       const boot = s.file === 'enabled' || s.file === 'disabled'
-        ? `<label class="switch" title="${s.file === 'enabled' ? 'Starts at boot' : 'Does not start at boot'}"><input type="checkbox" data-boot="${esc(s.unit)}" ${s.file === 'enabled' ? 'checked' : ''}><i></i></label>`
+        ? `<label class="switch" data-tip="${s.file === 'enabled' ? 'Starts at boot' : 'Does not start at boot'}"><input type="checkbox" data-boot="${esc(s.unit)}" ${s.file === 'enabled' ? 'checked' : ''} aria-label="Start ${esc(name)} at boot"><i></i></label>`
         : `<span class="badge mute">${esc(s.file || '—')}</span>`;
-      return `<tr class="click" data-u="${esc(s.unit)}">
-        <td><div class="row" style="gap:10px"><span class="dot ${dot}"></span><div style="min-width:0"><div style="font-weight:600" class="trunc">${esc(s.unit.replace(/\.service$/, ''))}${s.mine ? ' <span class="badge acc">startup app</span>' : ''}</div><div class="sub trunc" style="max-width:440px">${esc(s.desc)}</div></div></div></td>
-        <td><span class="badge ${s.active === 'failed' ? 'crit' : on ? 'ok' : s.active === 'activating' ? 'warn' : 'mute'}">${esc(s.sub)}</span></td>
+      const sel = this.sel.has(s.unit);
+      return `<tr class="click${sel ? ' sel' : ''}${kf && kf.u === s.unit ? ' kf' : ''}" data-u="${esc(s.unit)}">${selTd(s.unit, sel, name)}
+        <td><div style="min-width:0"><div class="trunc"><b>${esc(name)}</b>${s.mine ? ' <span class="badge acc">startup app</span>' : ''}</div><div class="sub trunc" style="max-width:440px" title="${esc(s.desc)}">${esc(s.desc)}</div></div></td>
+        <td><span class="badge ${lv}">${esc(s.sub)}</span></td>
         <td>${boot}</td>
-        <td class="hide-sm">${on ? `<span class="num">${s.cpu.toFixed(1)}%</span>` : '<span class="dim">—</span>'}</td>
-        <td class="hide-sm r num">${s.mem ? fmtB(s.mem) : '<span class="dim">—</span>'}</td>
+        <td class="hide-sm">${on ? `<span class="num">${s.cpu.toFixed(1)}%</span>` : '<span class="mute">—</span>'}</td>
+        <td class="hide-sm r num">${s.mem ? fmtB(s.mem) : '<span class="mute">—</span>'}</td>
         <td class="hide-sm r num mute">${s.tasks || ''}</td>
         <td class="acts">
-          ${on ? `<button class="ib warn" data-a="stop" title="Stop">${ic('stop')}</button><button class="ib" data-a="restart" title="Restart">${ic('restart')}</button>`
-              : `<button class="ib ok" data-a="start" title="Start">${ic('play')}</button>`}
-          <button class="ib" data-a="logs" title="Logs">${ic('list')}</button>
-          <button class="ib" data-a="more" title="More">${ic('more')}</button></td></tr>`;
-    }).join('') || `<tr><td colspan="7"><div class="empty">${ic(f === 'failed' ? 'okc' : 'search')}<b>${f === 'failed' ? 'Nothing has failed' : 'No services match'}</b></div></td></tr>`;
+          ${on ? `<button class="ib" data-a="restart" aria-label="Restart ${esc(name)}" data-tip="Restart">${ic('restart')}</button>` : `<button class="ib ok" data-a="start" aria-label="Start ${esc(name)}" data-tip="Start">${ic('play')}</button>`}
+          <button class="ib" data-a="more" aria-label="More actions for ${esc(name)}">${ic('more')}</button></td></tr>`;
+    }).join('') || `<tr><td colspan="8"><div class="empty">${ic(f === 'failed' ? 'okc' : 'search')}<b>${f === 'failed' ? 'Nothing has failed' : 'No services match'}</b>${f === 'failed' ? 'Every unit is healthy.' : 'Try another filter or clear the search.'}</div></td></tr>`;
+    this.bulk();
   },
 };
 
@@ -1782,7 +2016,12 @@ async function svcAction(s, a, anchor, after = () => { }) {
   if (['stop', 'restart', 'disable', 'mask', 'disable-now'].includes(a) && CRITICAL_UNITS.test(u)) {
     if (!(await confirmBox(`${a[0].toUpperCase() + a.slice(1)} ${esc(name)}?`, `<b>${esc(name)}</b> is a core system service. This may cut off remote access or break the machine.`, { ok: a, danger: true }))) { after(); return; }
   }
-  const call = (action, msg) => act(() => post(`/api/services/${encodeURIComponent(u)}/${action}`), msg).then(after, after);
+  const UNDO = { start: 'stop', stop: 'start', enable: 'disable', disable: 'enable' };
+  const call = (action, msg) => act(() => post(`/api/services/${encodeURIComponent(u)}/${action}`)).then(() => {
+    const inv = UNDO[action];
+    toast(msg, 'ok', 3500, inv ? { label: 'Undo', fn: () => svcAction(s, inv, null, after) } : null);
+    after();
+  }, after);
   switch (a) {
     case 'start': return call('start', `${name} started`);
     case 'stop': return call('stop', `${name} stopped`);
@@ -1793,6 +2032,10 @@ async function svcAction(s, a, anchor, after = () => { }) {
     case 'logs': return navigate('logs', 'unit=' + encodeURIComponent(u));
     case 'more': return showMenu(anchor, [
       { label: 'Details', icon: 'info', fn: () => svcDrawer(u) },
+      { label: 'Logs', icon: 'list', fn: () => svcAction(s, 'logs', null, after) },
+      '-',
+      s.active === 'active' ? { label: 'Stop', icon: 'stop', fn: () => svcAction(s, 'stop', null, after) } : { label: 'Start', icon: 'play', fn: () => svcAction(s, 'start', null, after) },
+      s.active === 'active' ? { label: 'Restart', icon: 'restart', fn: () => svcAction(s, 'restart', null, after) } : null,
       { label: 'Reload config', icon: 'restart', fn: () => call('reload', 'Reloaded') },
       { label: 'Enable & start now', icon: 'power', fn: () => call('enable-now', 'Enabled and started') },
       { label: 'Disable & stop now', icon: 'stop', fn: () => svcAction(s, 'disable-now', null, after) },
@@ -2112,51 +2355,75 @@ P.network = {
   mount(el) {
     this.el = el;
     this.d = null;
+    this.selIf = store.get('nw.sel', '');
     el.innerHTML = `
-      <div class="grid g3">
-        <div class="card span2"><div class="card-h"><h3>${ic('activity')} Throughput</h3><div class="r legend" id="nw-l"></div></div><div id="nw-c"></div></div>
-        <div class="card"><div class="card-h"><h3>${ic('globe')} Routing</h3></div><dl class="kvs" id="nw-r"><dt>…</dt><dd></dd></dl></div>
-      </div>
-      <div class="grid g3 mt" id="nw-if"></div>`;
-    this.ch = new LineChart($('#nw-c', el), { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v), series: [{ c: '--chart-1', label: 'Down' }, { c: '--chart-2', label: 'Up' }] });
+      <div class="grid fill" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1.2fr)">
+        <div class="card w-chart"><div class="card-h"><h3>${ic('activity')} Throughput</h3><div class="r legend" id="nw-l"></div></div><div id="nw-c" class="chart fill"></div></div>
+        <div class="card flex"><div class="card-h"><h3>${ic('globe')} Routing</h3></div><div class="card-b"><dl class="kvs" id="nw-r">${'<div class="skel"></div>'.repeat(4)}</dl></div></div>
+        <div class="card flush fill" style="grid-column:1/-1;display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr)">
+          <div class="scroll" style="border-right:1px solid var(--color-divider)"><div class="card-h" style="padding:var(--space-3) var(--space-4) 0"><h3>${ic('wifi')} Interfaces</h3></div><div id="nw-list" role="listbox" aria-label="Interfaces" style="padding:0 var(--space-2) var(--space-2)">${'<div class="skel"></div>'.repeat(3)}</div></div>
+          <div class="scroll" id="nw-det" style="padding:var(--space-4)" aria-live="polite"></div>
+        </div>
+      </div>`;
+    this.ch = new LineChart($('#nw-c', el), { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v), series: [{ c: '--chart-1', label: 'Down' }, { c: '--chart-2', label: 'Up', alpha: .12 }] });
     this.ch.set(H.t, [H.rx, H.tx]);
+    $('#nw-list', el).onclick = e => { const b = e.target.closest('[data-if]'); if (b) { this.selIf = b.dataset.if; store.set('nw.sel', this.selIf); this.render(); } };
+    $('#nw-list', el).onkeydown = e => {
+      if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+      const bs = $$('[data-if]', e.currentTarget), i = bs.indexOf(document.activeElement);
+      const n = bs[Math.max(0, Math.min(bs.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+      if (n) { e.preventDefault(); n.focus(); n.click(); }
+    };
   },
-  async poll() { const d = await api('/api/network'); if (pageId !== 'network') return; this.d = d; this.render(); },
+  async poll() {
+    try { const d = await api('/api/network'); if (pageId !== 'network') return; this.d = d; this.render(); }
+    catch (e) { if (!this.d) $('#nw-list').innerHTML = errorState(e.message); throw e; }
+  },
   sample(s) {
     this.ch.set(H.t, [H.rx, H.tx]);
-    $('#nw-l').innerHTML = `<span><i style="background:${COL['--chart-1']}"></i>↓ <b>${fmtRate(s.rx)}</b></span><span><i style="background:${COL['--chart-2']}"></i>↑ <b>${fmtRate(s.tx)}</b></span>`;
+    legend(this.ch, $('#nw-l'), ['↓ ' + fmtRate(s.rx), '↑ ' + fmtRate(s.tx)]);
     (s.net || []).forEach(n => {
-      const card = document.querySelector(`[data-if="${CSS.escape(n.n)}"]`);
-      if (!card) return;
-      $('[data-rx]', card).textContent = fmtRate(n.rx);
-      $('[data-tx]', card).textContent = fmtRate(n.tx);
-      spark($('canvas', card), S.net[n.n], '--chart-1');
+      const it = document.querySelector(`#nw-list [data-if="${CSS.escape(n.n)}"]`);
+      if (it) $('[data-rt]', it).textContent = `↓ ${fmtRate(n.rx)} · ↑ ${fmtRate(n.tx)}`;
+      if (n.n === this.selIf) {
+        const det = $('#nw-det');
+        const rx = $('[data-rx]', det), tx = $('[data-tx]', det);
+        if (rx) rx.textContent = fmtRate(n.rx);
+        if (tx) tx.textContent = fmtRate(n.tx);
+        spark($('canvas', det), S.net[n.n], '--chart-1');
+      }
     });
   },
   render() {
     const d = this.d;
     if (!d) return;
     $('#nw-r').innerHTML = `<dt>Hostname</dt><dd><b>${esc(d.hostname)}</b></dd><dt>Gateway</dt><dd class="mono">${esc(d.gateway || '—')} <span class="mute">${esc(d.gatewayIf || '')}</span></dd><dt>DNS</dt><dd class="mono">${(d.dns || []).map(esc).join('<br>') || '—'}</dd><dt>Interfaces</dt><dd>${d.ifaces.length}</dd><dt>Browsing from</dt><dd class="mono">${esc(location.host)}</dd>`;
-    $('#nw-if').innerHTML = d.ifaces.map(i => {
-      const up = i.state === 'up' || i.state === 'unknown';
-      const w = i.wifi;
-      const bars = w ? [1, 2, 3, 4].map(k => `<i style="display:inline-block;width:4px;margin-right:2px;border-radius:1px;height:${k * 4}px;background:${w.quality >= k * 25 - 10 ? 'var(--color-accent)' : 'var(--color-border)'}"></i>`).join('') : '';
-      return `<div class="card" data-if="${esc(i.name)}">
-        <div class="row"><span class="dot ${up ? 'ok' : ''}"></span><b style="font-size:15px">${esc(i.name)}</b>
-          ${i.virtual ? '<span class="badge mute">virtual</span>' : ''}${w ? `<span class="badge info" title="${w.level} dBm">${esc(w.ssid || 'Wi-Fi')}</span>` : ''}
-          <span style="margin-left:auto;display:flex;align-items:flex-end;height:16px">${bars}</span>
-          ${i.speed > 0 ? `<span class="chip">${i.speed >= 1000 ? i.speed / 1000 + ' Gb/s' : i.speed + ' Mb/s'}</span>` : ''}</div>
-        <canvas class="spark" style="height:40px;margin:12px 0 8px"></canvas>
-        <div class="row" style="justify-content:space-between;font-size:12.5px"><span>↓ <b class="num" data-rx>—</b></span><span>↑ <b class="num" data-tx>—</b></span></div>
-        <dl class="kvs" style="margin-top:12px;font-size:12.5px">
-          <dt>Addresses</dt><dd class="mono">${(i.addrs || []).map(esc).join('<br>') || '—'}</dd>
-          <dt>MAC</dt><dd class="mono">${esc(i.mac || '—')}</dd>
-          <dt>Since boot</dt><dd>↓ ${fmtB(i.rxTotal)} · ↑ ${fmtB(i.txTotal)}</dd>
-          <dt>MTU</dt><dd>${i.mtu}</dd>
-          ${i.errors || i.drops ? `<dt>Errors / drops</dt><dd class="warn-t">${i.errors} / ${i.drops}</dd>` : ''}
-          ${w ? `<dt>Signal</dt><dd>${w.quality}% · ${w.level} dBm</dd>` : ''}
-        </dl></div>`;
-    }).join('');
+    if (!d.ifaces.length) { $('#nw-list').innerHTML = `<div class="empty">${ic('wifi')}<b>No interfaces</b></div>`; $('#nw-det').innerHTML = ''; return; }
+    if (!d.ifaces.some(i => i.name === this.selIf)) this.selIf = (d.ifaces.find(i => i.name === d.gatewayIf) || d.ifaces.find(i => !i.virtual) || d.ifaces[0]).name;
+    const upOf = i => i.state === 'up' || i.state === 'unknown';
+    const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.if;
+    $('#nw-list').innerHTML = d.ifaces.map(i => `<button class="alert-li${i.name === this.selIf ? ' sel' : ''}" role="option" aria-selected="${i.name === this.selIf}" data-if="${esc(i.name)}" style="flex-wrap:wrap;gap:2px var(--space-2)">
+      <span class="dot ${upOf(i) ? 'ok' : ''}"></span><b class="grow trunc">${esc(i.name)}</b><span class="label">${upOf(i) ? 'up' : 'down'}${i.virtual ? ' · virtual' : ''}</span>
+      <span class="label num" data-rt style="flex-basis:100%;padding-left:var(--space-4)">—</span></button>`).join('');
+    if (focused) { const f = $(`#nw-list [data-if="${CSS.escape(focused)}"]`); f && f.focus(); }
+    const i = d.ifaces.find(x => x.name === this.selIf);
+    const w = i.wifi;
+    const bars = w ? [1, 2, 3, 4].map(k => `<i style="display:inline-block;width:4px;margin-right:2px;border-radius:1px;height:${k * 4}px;background:${w.quality >= k * 25 - 10 ? 'var(--color-accent)' : 'var(--color-border)'}"></i>`).join('') : '';
+    $('#nw-det').innerHTML = `
+      <div class="row"><span class="dot ${upOf(i) ? 'ok' : ''}"></span><b style="font-size:var(--text-md)">${esc(i.name)}</b><span class="badge ${upOf(i) ? 'ok' : 'mute'}">${upOf(i) ? 'up' : esc(i.state)}</span>
+        ${i.virtual ? '<span class="badge mute">virtual</span>' : ''}${w ? `<span class="badge info" title="${w.level} dBm">${esc(w.ssid || 'Wi-Fi')}</span>` : ''}
+        <span style="margin-left:auto;display:flex;align-items:flex-end;height:16px" aria-hidden="true">${bars}</span>
+        ${i.speed > 0 ? `<span class="chip">${i.speed >= 1000 ? i.speed / 1000 + ' Gb/s' : i.speed + ' Mb/s'}</span>` : ''}</div>
+      <div class="row" style="margin-top:var(--space-3);gap:var(--space-6)"><div><div class="label">Download</div><div class="big num" data-rx>—</div></div><div><div class="label">Upload</div><div class="big num" data-tx>—</div></div>
+        <canvas class="spark grow" style="height:44px" aria-hidden="true"></canvas></div>
+      <dl class="kvs" style="margin-top:var(--space-4)">
+        <dt>Addresses</dt><dd class="mono">${(i.addrs || []).map(esc).join('<br>') || '—'}</dd>
+        <dt>MAC</dt><dd class="mono">${esc(i.mac || '—')}</dd>
+        <dt>Since boot</dt><dd>↓ ${fmtB(i.rxTotal)} · ↑ ${fmtB(i.txTotal)}</dd>
+        <dt>MTU</dt><dd>${i.mtu}</dd>
+        <dt>Errors / drops</dt><dd class="${i.errors || i.drops ? 'warn-t' : ''}">${i.errors} / ${i.drops}</dd>
+        ${w ? `<dt>Signal</dt><dd>${w.quality}% · ${w.level} dBm</dd>` : ''}
+      </dl>`;
     if (S.s) this.sample(S.s);
   },
 };
@@ -2631,37 +2898,64 @@ P.storage = {
   every: 10000,
   mount(el) {
     this.el = el;
+    this.d = null;
+    this.tab = store.get('st.tab', 'fs');
     el.innerHTML = `
-      <div class="grid g3" id="st-m"><div class="card"><div class="skel"></div><div class="skel"></div></div></div>
-      <div class="grid g2 mt">
-        <div class="card"><div class="card-h"><h3>${ic('activity')} Disk I/O</h3><div class="r legend" id="st-l"></div></div><div id="st-c"></div></div>
-        <div class="card flush"><div class="card-h"><h3>${ic('disk')} Devices</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Device</th><th>Model</th><th class="r">Size</th><th>Type</th><th class="r">Read</th><th class="r">Write</th></tr></thead><tbody id="st-d"></tbody></table></div></div>
+      <div class="strip" id="st-sum">${'<div class="stat"><div class="skel"></div><div class="skel"></div></div>'.repeat(4)}</div>
+      <div class="grid fill" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
+        <div class="card flush fill">
+          <div class="card-h"><div class="tabs" id="st-tabs" aria-label="Storage" style="border:0"><button data-t="fs">${ic('disk')}Filesystems</button><button data-t="dev">${ic('server')}Devices</button></div><div class="r">${tblBtn('st-tt')}</div></div>
+          <div class="tbl-wrap" id="st-b">${'<div class="skel"></div>'.repeat(4)}</div>
+        </div>
+        <div class="card w-chart"><div class="card-h"><h3>${ic('activity')} Disk I/O</h3><div class="r legend" id="st-l"></div></div><div id="st-c" class="chart fill"></div></div>
       </div>`;
-    this.ch = new LineChart($('#st-c', el), { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v), series: [{ c: '--chart-1', label: 'Read' }, { c: '--chart-2', label: 'Write' }] });
+    this.ch = new LineChart($('#st-c', el), { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v), series: [{ c: '--chart-1', label: 'Read' }, { c: '--chart-2', label: 'Write', alpha: .12 }] });
     this.ch.set(H.t, [H.dr, H.dw]);
+    $('#st-tabs', el).onclick = e => { const b = e.target.closest('[data-t]'); if (b) { this.tab = b.dataset.t; store.set('st.tab', this.tab); this.render(); } };
+    $('#st-tt', el).onclick = e => { e.stopPropagation(); const t = $('#st-b table'); if (t) tblMenu(e.currentTarget, 'storage-' + this.tab, t); };
   },
-  async poll() { const d = await api('/api/storage'); if (pageId !== 'storage') return; this.d = d; this.render(); },
+  async poll() {
+    try { const d = await api('/api/storage'); if (pageId !== 'storage') return; this.d = d; this.render(); }
+    catch (e) { if (!this.d) $('#st-b').innerHTML = errorState(e.message); throw e; }
+  },
   sample(s) {
     this.ch.set(H.t, [H.dr, H.dw]);
-    $('#st-l').innerHTML = `<span><i style="background:${COL['--chart-1']}"></i>R <b>${fmtRate(s.dr)}</b></span><span><i style="background:${COL['--chart-2']}"></i>W <b>${fmtRate(s.dw)}</b></span>`;
+    legend(this.ch, $('#st-l'), ['R ' + fmtRate(s.dr), 'W ' + fmtRate(s.dw)]);
     (s.disk || []).forEach(dk => { const r = document.querySelector(`[data-dev="${CSS.escape(dk.n)}"]`); if (r) { r.children[4].textContent = fmtRate(dk.rx); r.children[5].textContent = fmtRate(dk.tx); } });
   },
   render() {
     const d = this.d;
+    $$('#st-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === this.tab));
     if (!d) return;
-    $('#st-m').innerHTML = (d.mounts || []).map(m => {
-      const p = m.total ? m.used / m.total * 100 : 0;
-      const l = lvl(p, 80, 90);
-      return `<div class="card ${p >= 90 ? 'hl' : ''}">
-        <div class="row"><b class="mono grow trunc" style="font-size:14px">${esc(m.path)}</b>${m.ro ? '<span class="badge info">read-only</span>' : ''}<span class="badge mute">${esc(m.fs)}</span></div>
-        <div class="row" style="margin:14px 0 8px;align-items:baseline"><span class="big ${l ? l + '-t' : ''}">${m.err ? '—' : p.toFixed(0) + '%'}</span><span class="mute grow" style="text-align:right">${m.err ? '<span class="crit-t">not responding</span>' : `${fmtB(m.used)} of ${fmtB(m.total)}`}</span></div>
-        ${bar(p, l, 'fat')}
-        <dl class="kvs" style="margin-top:12px;font-size:12.5px"><dt>Free</dt><dd>${fmtB(m.free)}</dd><dt>Device</dt><dd class="mono">${esc(m.dev)}</dd><dt>Inodes</dt><dd class="${m.inode > 85 ? 'warn-t' : ''}">${m.inode}% used</dd></dl>
-      </div>`;
-    }).join('') || '<div class="card empty">No filesystems</div>';
-    $('#st-d').innerHTML = (d.devices || []).map(x => `<tr data-dev="${esc(x.name)}"><td class="mono"><b>${esc(x.name)}</b><div class="sub">${(x.parts || []).map(esc).join(' ')}</div></td><td>${esc(x.model || '—')}</td><td class="r num">${fmtB(x.size)}</td>
-      <td>${x.name.startsWith('mmcblk') ? '<span class="badge vio">SD card</span>' : x.name.startsWith('nvme') ? '<span class="badge acc">NVMe</span>' : x.rota ? '<span class="badge mute">HDD</span>' : '<span class="badge info">SSD / flash</span>'}${x.rem ? ' <span class="badge warn">removable</span>' : ''}</td>
-      <td class="r num mute">—</td><td class="r num mute">—</td></tr>`).join('');
+    const ms = d.mounts || [];
+    const pct = m => m.total ? m.used / m.total * 100 : 0;
+    const fullest = ms.filter(m => !m.err).sort((a, b) => pct(b) - pct(a))[0];
+    const tot = ms.reduce((a, m) => a + (m.total || 0), 0), used = ms.reduce((a, m) => a + (m.used || 0), 0);
+    const dead = ms.filter(m => m.err).length;
+    const tile = (l, v, sub, cls = '', go = '') => `<div class="stat ${cls}"><span class="stat-l">${l}</span><span class="stat-v">${v}</span><span class="stat-s">${sub}</span></div>`;
+    $('#st-sum').innerHTML = [
+      tile('Filesystems', ms.length, dead ? `<span class="badge crit">${dead} not responding</span>` : 'all responding', dead ? 'crit' : ''),
+      tile('Fullest', fullest ? pct(fullest).toFixed(0) + '%' : '—', fullest ? `<span class="mono">${esc(fullest.path)}</span>` : '', fullest ? lvl(pct(fullest), 80, 90) : ''),
+      tile('Used in total', fmtB(used), `of ${fmtB(tot)}`),
+      tile('Devices', (d.devices || []).length, (d.devices || []).some(x => x.name.startsWith('mmcblk')) ? 'includes an SD card' : 'block devices'),
+    ].join('');
+    if (this.tab === 'fs') {
+      $('#st-b').innerHTML = `<table class="tbl" id="st-t"><thead><tr><th data-lock>Mount</th><th>Usage</th><th class="r">Used</th><th class="r">Size</th><th class="r">Free</th><th>Type</th><th class="hide-sm">Device</th><th class="r hide-sm">Inodes</th></tr></thead><tbody>
+        ${ms.map(m => {
+          const p = pct(m), l = lvl(p, 80, 90);
+          return `<tr${p >= 90 ? ' class="sel"' : ''}><td><b class="mono">${esc(m.path)}</b>${m.ro ? ' <span class="badge info">read-only</span>' : ''}</td>
+            <td>${m.err ? '<span class="badge crit">not responding</span>' : `<div class="cellbar" style="min-width:160px">${bar(p, l)}<span class="${l ? l + '-t' : ''}">${p.toFixed(0)}%</span></div>`}</td>
+            <td class="r num">${m.err ? '—' : fmtB(m.used)}</td><td class="r num">${m.err ? '—' : fmtB(m.total)}</td><td class="r num">${m.err ? '—' : fmtB(m.free)}</td>
+            <td><span class="badge mute">${esc(m.fs)}</span></td><td class="mono mute hide-sm">${esc(m.dev)}</td><td class="r num hide-sm ${m.inode > 85 ? 'warn-t' : ''}">${m.inode}%</td></tr>`;
+        }).join('') || `<tr><td colspan="8"><div class="empty">${ic('disk')}<b>No filesystems</b></div></td></tr>`}</tbody></table>`;
+    } else {
+      $('#st-b').innerHTML = `<table class="tbl" id="st-t"><thead><tr><th data-lock>Device</th><th>Model</th><th class="r">Size</th><th>Type</th><th class="r">Read</th><th class="r">Write</th></tr></thead><tbody>
+        ${(d.devices || []).map(x => `<tr data-dev="${esc(x.name)}"><td class="mono"><b>${esc(x.name)}</b><div class="sub">${(x.parts || []).map(esc).join(' ')}</div></td><td>${esc(x.model || '—')}</td><td class="r num">${fmtB(x.size)}</td>
+          <td>${x.name.startsWith('mmcblk') ? '<span class="badge info">SD card</span>' : x.name.startsWith('nvme') ? '<span class="badge info">NVMe</span>' : x.rota ? '<span class="badge mute">HDD</span>' : '<span class="badge info">SSD / flash</span>'}${x.rem ? ' <span class="badge warn">removable</span>' : ''}</td>
+          <td class="r num mute">—</td><td class="r num mute">—</td></tr>`).join('') || `<tr><td colspan="6"><div class="empty">${ic('server')}<b>No block devices</b></div></td></tr>`}</tbody></table>`;
+    }
+    applyTbl('storage-' + this.tab, $('#st-t'));
+    if (S.s) this.sample(S.s);
   },
 };
 
