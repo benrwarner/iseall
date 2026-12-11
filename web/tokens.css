@@ -26,11 +26,11 @@
   --color-black: #000000;           /* only for shadows/scrims via color-mix */
 
   /* status backgrounds (badges, alerts) */
-  --color-success-bg: color-mix(in srgb, var(--color-success) 14%, transparent);
-  --color-warning-bg: color-mix(in srgb, var(--color-warning) 14%, transparent);
-  --color-danger-bg: color-mix(in srgb, var(--color-danger) 14%, transparent);
-  --color-info-bg: color-mix(in srgb, var(--color-accent) 14%, transparent);
-  --color-accent-bg: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  --color-success-bg: color-mix(in srgb, var(--color-success) 14%, var(--color-surface));
+  --color-warning-bg: color-mix(in srgb, var(--color-warning) 14%, var(--color-surface));
+  --color-danger-bg: color-mix(in srgb, var(--color-danger) 14%, var(--color-surface));
+  --color-info-bg: color-mix(in srgb, var(--color-accent) 14%, var(--color-surface));
+  --color-accent-bg: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface));
 
   /* quiet helpers built from the palette */
   --color-divider: color-mix(in srgb, var(--color-border) 55%, transparent);

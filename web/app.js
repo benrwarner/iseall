@@ -692,8 +692,7 @@ function topHealth(s, mp) {
   const al = (S.slow && S.slow.alerts) || [];
   const lv = al.some(a => a.level === 'crit') ? 'crit' : al.length ? 'warn' : 'ok';
   const word = { ok: 'Healthy', warn: 'Warning', crit: 'Critical' }[lv];
-  el.innerHTML = `<span class="dot ${lv}"></span><span>${word}</span><span>CPU <b>${Math.round(s.cpu)}%</b></span><span>Mem <b>${Math.round(mp)}%</b></span>${s.temp ? `<span><b>${Math.round(s.temp)}°</b></span>` : ''}`;
-  el.setAttribute('aria-label', `${word}: CPU ${Math.round(s.cpu)}%, memory ${Math.round(mp)}%${s.temp ? `, ${Math.round(s.temp)}°C` : ''}. Open overview.`);
+  el.innerHTML = `<span class="dot ${lv}"></span><span>${word}</span><span>CPU <b>${Math.round(s.cpu)}%</b></span><span>Mem <b>${Math.round(mp)}%</b></span>${s.temp ? `<span><b>${Math.round(s.temp)}°</b></span>` : ''}<span class="sr-only">, open overview</span>`;
 }
 
 function onSlow(sl) {
@@ -773,8 +772,8 @@ function renderShell() {
       <header class="top">
         <button class="ib" id="burger" aria-controls="side" aria-label="Toggle sidebar" data-tip="Toggle sidebar  [">${ic('menu')}</button>
         <h1 id="title"></h1>
-        <a class="top-health" id="top-health" href="#/overview" aria-label="Machine health"></a>
-        <button class="search-trigger" id="cmdk" aria-label="Search or run a command">${ic('search')}<span class="lbl">Search or jump to…</span><kbd>Ctrl K</kbd></button>
+        <a class="top-health" id="top-health" href="#/overview"><span class="sr-only">Machine health, open overview</span></a>
+        <button class="search-trigger" id="cmdk" aria-label="Search or jump to… Ctrl K">${ic('search')}<span class="lbl">Search or jump to…</span><kbd>Ctrl K</kbd></button>
         <div class="live" id="live" role="status"></div>
         <div class="bell"><button class="ib" id="bell" aria-label="Alerts" aria-haspopup="dialog" aria-expanded="false">${ic('bell')}</button><span class="n" id="bell-n" aria-hidden="true"></span></div>
         <button class="ib" id="umenu" aria-label="More options">${ic('more')}</button>
@@ -1095,7 +1094,6 @@ P.overview = {
     if (v.innerHTML !== value) v.innerHTML = value;
     if (s.innerHTML !== sub) s.innerHTML = sub;
     if (tip) t.dataset.tip = tip;
-    t.setAttribute('aria-label', `${$('.stat-l', t).textContent}: ${v.textContent}. ${s.textContent}`);
     if (sparkVals) spark($('canvas', t), sparkVals, level === 'crit' ? '--color-danger' : level === 'warn' ? '--color-warning' : '--chart-1', sparkMax);
   },
   delta(now, avg, unit, digits = 0, min = 1) {
@@ -1390,8 +1388,8 @@ P.processes = {
       <div class="card flush fill"><div class="tbl-wrap"><table class="tbl" id="ps-t">
         <thead><tr>${selTh('processes')}
           <th data-sort="pid" class="r">PID</th><th data-sort="name" data-lock>Process</th><th data-sort="user" class="hide-sm">User</th>
-          <th data-sort="cpu">CPU</th><th data-sort="rss">Memory</th><th data-sort="thr" class="r hide-sm">Threads</th>
-          <th data-sort="start" class="hide-sm">Age</th><th class="hide-sm">Command</th><th data-lock><span class="sr-only">Actions</span></th></tr></thead>
+          <th data-sort="cpu">CPU</th><th data-sort="rss">Memory</th><th data-sort="thr" class="r hide-sm hide-md">Threads</th>
+          <th data-sort="start" class="hide-sm hide-md">Age</th><th class="hide-sm">Command</th><th data-lock><span class="sr-only">Actions</span></th></tr></thead>
         <tbody id="ps-b">${skelRows(10)}</tbody></table></div></div>`;
     applyTbl('procs', $('#ps-t', el));
     const qi = $('#ps-q', el);
@@ -1473,13 +1471,13 @@ P.processes = {
       const on = this.sel.has(p.pid);
       return `<tr class="click${on ? ' sel' : ''}${kf && +kf.pid === p.pid ? ' kf' : ''}" data-pid="${p.pid}">${selTd(p.pid, on, p.name)}
         <td class="r mono mute">${p.pid}</td>
-        <td><div class="row" style="gap:var(--space-2)"><b>${esc(p.name)}</b>${tags}${st}</div></td>
-        <td class="hide-sm mute">${esc(p.user)}</td>
+        <td><div class="row" style="gap:var(--space-1) var(--space-2);flex-wrap:wrap;max-width:260px"><b class="trunc" style="max-width:180px" title="${esc(p.name)}">${esc(p.name)}</b>${tags}${st}</div></td>
+        <td class="hide-sm mute"><div class="trunc" style="max-width:96px" title="${esc(p.user)}">${esc(p.user)}</div></td>
         <td><div class="cellbar" title="% of one core">${bar(p.cpu, lvl(p.cpu, 60, 90), 'thin')}<span>${p.cpu.toFixed(1)}%</span></div></td>
         <td><div class="cellbar" title="${d.memTotal ? (p.rss / d.memTotal * 100).toFixed(1) + '% of RAM' : ''}">${bar(mp, '', 'thin')}<span>${fmtB(p.rss)}</span></div></td>
-        <td class="r hide-sm num mute">${p.thr}</td>
-        <td class="hide-sm mute num" style="white-space:nowrap">${fmtDur(now - p.start)}</td>
-        <td class="hide-sm"><div class="cmd" title="${esc(p.cmd)}">${esc(p.cmd || '[' + p.name + ']')}</div></td>
+        <td class="r hide-sm hide-md num mute">${p.thr}</td>
+        <td class="hide-sm hide-md mute num" style="white-space:nowrap">${fmtDur(now - p.start)}</td>
+        <td class="hide-sm fluid"><div class="cmd" title="${esc(p.cmd)}">${esc(p.cmd || '[' + p.name + ']')}</div></td>
         <td class="acts"><button class="ib" data-a="m" aria-label="Actions for ${esc(p.name)}">${ic('more')}</button></td></tr>`;
     }).join('') || `<tr><td colspan="10"><div class="empty">${ic('search')}<b>No matching processes</b>Try a different filter.</div></td></tr>`;
     this.bulk();
@@ -1694,21 +1692,20 @@ P.docker = {
         const on = c.state === 'running';
         const lv = c.health === 'unhealthy' || c.state === 'restarting' ? 'crit' : on ? (c.health === 'starting' ? 'warn' : 'ok') : c.state === 'paused' ? 'warn' : 'mute';
         const mp = c.memLimit ? c.mem / c.memLimit * 100 : memT ? c.mem / memT * 100 : 0;
-        const ports = (c.ports || []).map(p => {
+        const ports = (c.ports || []).slice(0, 1).map(p => {
           const m = p.match(/^(\d+)→\d+\/tcp$/);
           return m ? `<a class="chip" href="http://${esc(host)}:${m[1]}" target="_blank" rel="noopener" data-tip="Open in a new tab">${esc(p)}${ic('ext')}</a>` : `<span class="chip">${esc(p)}</span>`;
         }).join(' ');
         const sel = this.sel.has(c.id);
         rows += `<tr class="click${sel ? ' sel' : ''}" data-id="${esc(c.id)}">${selTd(c.id, sel, c.name)}
-          <td><div class="trunc"><b>${esc(c.name)}</b></div><div class="sub trunc mono" style="max-width:320px" title="${esc(c.image)}">${esc(c.image)}</div></td>
-          <td><span class="badge ${lv}">${esc(c.health && on ? c.health : c.state)}</span><div class="sub trunc" style="max-width:180px" title="${esc(c.status)}">${esc(c.status)}</div></td>
-          <td>${on ? `<div class="row" style="gap:var(--space-2)"><canvas class="spark" data-spark="${esc(c.id)}" style="width:72px;height:22px" aria-hidden="true"></canvas><span class="num">${c.cpu.toFixed(1)}%</span></div>` : '<span class="mute">—</span>'}</td>
+          <td><div class="trunc"><b>${esc(c.name)}</b></div><div class="sub trunc mono" style="max-width:190px" title="${esc(c.image)}">${esc(c.image)}</div></td>
+          <td><span class="badge ${lv}">${esc(c.health && on ? c.health : c.state)}</span><div class="sub trunc" style="max-width:116px" title="${esc(c.status)}">${esc(c.status)}</div></td>
+          <td>${on ? `<div class="row" style="gap:var(--space-2)"><canvas class="spark" data-spark="${esc(c.id)}" style="width:44px;height:20px" aria-hidden="true"></canvas><span class="num">${c.cpu.toFixed(1)}%</span></div>` : '<span class="mute">—</span>'}</td>
           <td>${on ? `<div class="cellbar" title="${c.memLimit ? 'of ' + fmtB(c.memLimit) + ' limit' : 'no memory limit'}">${bar(mp, lvl(mp, 75, 90), 'thin')}<span>${fmtB(c.mem)}</span></div>` : '<span class="mute">—</span>'}</td>
-          <td class="hide-sm"><div class="chips">${ports || '<span class="mute">—</span>'}</div></td>
-          <td class="hide-sm"><label class="sr-only" for="pol-${esc(c.id)}">Restart policy for ${esc(c.name)}</label>${policySelect(c.id, c.policy).replace('<select', `<select id="pol-${esc(c.id)}"`)}</td>
+          <td class="hide-sm"><div class="chips" style="flex-wrap:nowrap">${ports || '<span class="mute">—</span>'}${(c.ports || []).length > 1 ? `<span class="mute" data-tip="${esc(c.ports.slice(1).join(', '))}">+${c.ports.length - 1}</span>` : ''}</div></td>
+          <td class="hide-sm"><label class="sr-only" for="pol-${esc(c.id)}">Restart policy for ${esc(c.name)}</label>${policySelect(c.id, c.policy).replace('<select', `<select id="pol-${esc(c.id)}" style="max-width:108px"`)}</td>
           <td class="acts">
             ${on ? `<button class="ib" data-a="stop" aria-label="Stop ${esc(c.name)}" data-tip="Stop">${ic('stop')}</button>` : `<button class="ib ok" data-a="start" aria-label="Start ${esc(c.name)}" data-tip="Start">${ic('play')}</button>`}
-            <button class="ib" data-a="logs" aria-label="Logs for ${esc(c.name)}" data-tip="Logs">${ic('list')}</button>
             <button class="ib" data-a="more" aria-label="More actions for ${esc(c.name)}">${ic('more')}</button></td></tr>`;
       }
     }
@@ -2427,11 +2424,11 @@ P.ports = {
       cs.forEach(c => { byRemote[c.remote] = (byRemote[c.remote] || 0) + 1; });
       const top = Object.entries(byRemote).sort((a, b) => b[1] - a[1]).slice(0, 8);
       body.innerHTML = `<div class="grid fill" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
-        <div class="card flush fill"><div class="tbl-wrap">${cs.length ? `<table class="tbl" id="pt-t"><thead><tr><th data-lock>Remote</th><th>Local</th><th>Process</th><th>State</th><th>Direction</th></tr></thead><tbody>
-          ${cs.map(c => `<tr><td class="mono">${esc(c.remote)}<span class="mute">:${c.rport}</span></td><td class="mono">${esc(c.local)}<span class="mute">:${c.lport}</span></td>
+        <div class="card flush fill"><div class="tbl-wrap">${cs.length ? `<table class="tbl" id="pt-t"><thead><tr><th data-lock>Remote</th><th>Local</th><th>Process</th><th>State</th><th class="hide-md">Direction</th></tr></thead><tbody>
+          ${cs.map(c => `<tr><td class="mono"><div class="trunc" style="max-width:240px" title="${esc(c.remote)}:${c.rport}">${esc(c.remote)}<span class="mute">:${c.rport}</span></div></td><td class="mono"><div class="trunc" style="max-width:160px" title="${esc(c.local)}:${c.lport}">${esc(c.local)}<span class="mute">:${c.lport}</span></div></td>
             <td>${c.pid ? `<a href="#" data-pid="${c.pid}" data-name="${esc(c.proc)}">${esc(c.proc)}</a>` : '<span class="mute">—</span>'}</td>
             <td><span class="badge ${c.state === 'ESTABLISHED' ? 'ok' : 'mute'}">${esc(c.state.toLowerCase().replace('_', ' '))}</span></td>
-            <td>${c.in ? `<span class="badge info">${ic('down')}in</span>` : `<span class="badge mute">${ic('up')}out</span>`}</td></tr>`).join('')}
+            <td class="hide-md">${c.in ? `<span class="badge info">${ic('down')}in</span>` : `<span class="badge mute">${ic('up')}out</span>`}</td></tr>`).join('')}
         </tbody></table>` : `<div class="empty">${ic('link')}<b>No connections</b>${q ? 'Nothing matches the search.' : 'Nothing is connected right now.'}</div>`}</div></div>
         <div class="card flex"><div class="card-h"><h3>Top remotes</h3></div><div class="card-b">${top.map(([ip, n]) => `<div class="kv" style="margin-bottom:var(--space-1)"><span class="mono trunc">${esc(ip)}</span><span class="badge mute">${n}</span></div>`).join('') || '<span class="mute">—</span>'}
           <h3 style="margin:var(--space-4) 0 var(--space-2);font-size:var(--text-sm)">TCP states</h3><div class="col" style="gap:var(--space-1)">${Object.entries(d.states).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div class="kv"><span>${esc(k.toLowerCase().replace('_', ' '))}</span><span class="num">${v}</span></div>`).join('')}</div></div></div>
@@ -2637,7 +2634,7 @@ P.nginx = {
         : `<button class="stat crit" data-testout><span class="stat-l">Config</span><span class="stat-v"><span class="badge crit">Test failing</span></span><span class="stat-s">reloads blocked · view error</span></button>`}
       <button class="stat" data-tab="sites"><span class="stat-l">Sites</span><span class="stat-v">${en}<small class="mute"> / ${d.sites.length}</small></span><span class="stat-s">enabled</span></button>
       <button class="stat" data-tab="traffic"><span class="stat-l">Requests</span><span class="stat-v">${lastHour.toLocaleString()}</span><span class="stat-s">in the last hour</span></button>
-      <button class="stat ${errCls}" data-tab="traffic"><span class="stat-l">Server errors</span><span class="stat-v">${total ? err5.toFixed(err5 < 10 ? 1 : 0) + '%' : '—'}</span><span class="stat-s">${total ? `5xx in the last ${total.toLocaleString()} requests` : 'no access log yet'}</span></button>`;
+      <button class="stat ${errCls}" data-tab="traffic"><span class="stat-l">Server errors</span><span class="stat-v">${total ? err5.toFixed(err5 < 10 ? 1 : 0) + '%' : '—'}</span><span class="stat-s">${total ? `5xx of the last ${total.toLocaleString()}` : 'no access log yet'}</span></button>`;
     $('#ng-ctl').innerHTML = `<button class="btn sm" data-c="test">${ic('check')}Test</button>${on ? `<button class="btn sm" data-c="reload" ${d.test.ok ? '' : 'disabled'}>${ic('restart')}Reload</button>` : `<button class="btn sm" data-c="start">${ic('play')}Start</button>`}
       <button class="ib" id="ng-more" aria-label="More nginx actions" aria-haspopup="menu">${ic('more')}</button><button class="btn pri sm" id="ng-new">${ic('plus')}New site</button>`;
     $('#ng-n').textContent = d.sites.length;
@@ -3096,13 +3093,13 @@ P.storage = {
       tile('Devices', (d.devices || []).length, (d.devices || []).some(x => x.name.startsWith('mmcblk')) ? 'includes an SD card' : 'block devices'),
     ].join('');
     if (this.tab === 'fs') {
-      $('#st-b').innerHTML = `<table class="tbl" id="st-t"><thead><tr><th data-lock>Mount</th><th>Usage</th><th class="r">Used</th><th class="r">Size</th><th class="r">Free</th><th>Type</th><th class="hide-sm">Device</th><th class="r hide-sm">Inodes</th></tr></thead><tbody>
+      $('#st-b').innerHTML = `<table class="tbl" id="st-t"><thead><tr><th data-lock>Mount</th><th>Usage</th><th class="r">Used</th><th class="r">Size</th><th class="r">Free</th><th>Type</th><th class="hide-sm">Device</th><th class="r hide-sm hide-md">Inodes</th></tr></thead><tbody>
         ${ms.map(m => {
           const p = pct(m), l = lvl(p, 80, 90);
           return `<tr${p >= 90 ? ' class="sel"' : ''}><td><b class="mono">${esc(m.path)}</b>${m.ro ? ' <span class="badge info">read-only</span>' : ''}</td>
-            <td>${m.err ? '<span class="badge crit">not responding</span>' : `<div class="cellbar" style="min-width:160px">${bar(p, l)}<span class="${l ? l + '-t' : ''}">${p.toFixed(0)}%</span></div>`}</td>
+            <td>${m.err ? '<span class="badge crit">not responding</span>' : `<div class="cellbar">${bar(p, l)}<span class="${l ? l + '-t' : ''}">${p.toFixed(0)}%</span></div>`}</td>
             <td class="r num">${m.err ? '—' : fmtB(m.used)}</td><td class="r num">${m.err ? '—' : fmtB(m.total)}</td><td class="r num">${m.err ? '—' : fmtB(m.free)}</td>
-            <td><span class="badge mute">${esc(m.fs)}</span></td><td class="mono mute hide-sm">${esc(m.dev)}</td><td class="r num hide-sm ${m.inode > 85 ? 'warn-t' : ''}">${m.inode}%</td></tr>`;
+            <td><span class="badge mute">${esc(m.fs)}</span></td><td class="mono mute hide-sm" style="font-size:var(--text-xs)">${esc(m.dev)}</td><td class="r num hide-sm hide-md ${m.inode > 85 ? 'warn-t' : ''}">${m.inode}%</td></tr>`;
         }).join('') || `<tr><td colspan="8"><div class="empty">${ic('disk')}<b>No filesystems</b></div></td></tr>`}</tbody></table>`;
     } else {
       $('#st-b').innerHTML = `<table class="tbl" id="st-t"><thead><tr><th data-lock>Device</th><th>Model</th><th class="r">Size</th><th>Type</th><th class="r">Read</th><th class="r">Write</th></tr></thead><tbody>
@@ -3923,8 +3920,8 @@ function fuzzy(q, s) {
 
 function openPalette() {
   if ($('.palette')) return;
-  const o = openOverlay('modal palette', `<div class="pin">${ic('search')}<input placeholder="Jump to a page, container, service, port — or run an action…" autocomplete="off" spellcheck="false"></div><div class="res"></div>
-    <div class="foot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>`);
+  const o = openOverlay('modal palette', `<div class="pin">${ic('search')}<input placeholder="Jump to a page, container, service, port — or run an action…" aria-label="Search pages, containers, services, ports and actions" aria-controls="pal-res" autocomplete="off" spellcheck="false"></div><div class="res" id="pal-res" role="listbox" aria-label="Results" tabindex="0"></div>
+    <div class="foot"><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>`, null, 'Command palette');
   const inp = $('input', o.el), res = $('.res', o.el);
   const items = [];
   PAGES.filter(p => !(p.linux && S.info && S.info.platform === 'darwin')).forEach(p => items.push({ g: 'Pages', t: p.t, i: p.i, k: `g ${p.k}`, fn: () => navigate(p.id) }));
@@ -3948,11 +3945,11 @@ function openPalette() {
     sel = Math.min(sel, Math.max(0, shown.length - 1));
     let g = '';
     res.innerHTML = shown.map((it, k) => {
-      const hdr = it.g !== g ? `<div class="grp">${esc(g = it.g)}</div>` : '';
-      return hdr + `<div class="it ${k === sel ? 'on' : ''}" data-k="${k}"><span class="ic">${ic(it.i)}</span><div class="grow" style="min-width:0"><div class="trunc">${esc(it.t)}</div>${it.sub ? `<div class="mute trunc" style="font-size:12px">${esc(it.sub)}</div>` : ''}</div>${it.k ? `<span class="k">${esc(it.k)}</span>` : ''}</div>`;
+      const hdr = it.g !== g ? `<div class="grp" role="presentation">${esc(g = it.g)}</div>` : '';
+      return hdr + `<div class="it ${k === sel ? 'on' : ''}" data-k="${k}" role="option" id="pal-${k}" aria-selected="${k === sel}"><span class="ic">${ic(it.i)}</span><div class="grow" style="min-width:0"><div class="trunc">${esc(it.t)}</div>${it.sub ? `<div class="mute trunc" style="font-size:12px">${esc(it.sub)}</div>` : ''}</div>${it.k ? `<span class="k">${esc(it.k)}</span>` : ''}</div>`;
     }).join('') || `<div class="empty" style="padding:28px">${ic('search')}<b>No results</b></div>`;
     const on = $('.it.on', res);
-    if (on) on.scrollIntoView({ block: 'nearest' });
+    if (on) { on.scrollIntoView({ block: 'nearest' }); inp.setAttribute('aria-activedescendant', on.id); } else inp.removeAttribute('aria-activedescendant');
   };
   const run = k => { const it = shown[k]; if (!it) return; o.close(); it.fn(); };
   inp.oninput = () => { sel = 0; draw(); };
@@ -3992,7 +3989,7 @@ function ariaSync(btn) {
   const grp = btn.parentElement;
   if (!grp) return;
   if (grp.classList.contains('tabs')) { btn.setAttribute('role', 'tab'); btn.setAttribute('aria-selected', btn.classList.contains('on')); btn.tabIndex = btn.classList.contains('on') ? 0 : -1; }
-  else if (grp.classList.contains('btn-group') || grp.classList.contains('seg') || grp.classList.contains('chipbar')) btn.setAttribute('aria-pressed', btn.classList.contains('on'));
+  else if ((grp.classList.contains('btn-group') || grp.classList.contains('seg') || grp.classList.contains('chipbar')) && !btn.getAttribute('role')) btn.setAttribute('aria-pressed', btn.classList.contains('on'));
 }
 function ariaScan(root) {
   $$('.tabs', root).forEach(t => { t.setAttribute('role', 'tablist'); $$(':scope > button', t).forEach(ariaSync); });

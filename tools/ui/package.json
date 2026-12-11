@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "contrast": "node contrast.mjs",
-    "shots": "node shots.mjs"
+    "shots": "node shots.mjs",
+    "fit": "node fit.mjs",
+    "axe": "node axe.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.0",

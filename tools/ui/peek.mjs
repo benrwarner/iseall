@@ -1,11 +1,13 @@
 // Quick look: screenshot routes and report console errors + overflow. Usage: node peek.mjs WxH route...
 import { chromium } from 'playwright';
+import { mock } from './mocks.mjs';
 const BASE = process.env.ISEALL_URL || 'http://127.0.0.1:8799';
 const [size, ...routes] = process.argv.slice(2);
 const [w, h] = size.split('x').map(Number);
 const out = process.env.OUT || '/tmp/claude-1000/s/675364244153/scratchpad/peek';
 const browser = await chromium.launch(process.env.PW_BUNDLED ? {} : { channel: 'chrome' });
 const page = await (await browser.newContext({ viewport: { width: w, height: h } })).newPage();
+if (process.env.MOCK) await mock(page);
 const errs = [];
 page.on('pageerror', e => errs.push(e.message));
 page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });

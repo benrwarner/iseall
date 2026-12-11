@@ -82,6 +82,7 @@ svg.i { width: var(--icon); height: var(--icon); flex: none; stroke: currentColo
 .top { display: flex; align-items: center; gap: var(--space-3); height: var(--topbar-h); flex: none; padding: 0 var(--space-5) 0 var(--space-3); border-bottom: 1px solid var(--color-divider); }
 .top h1 { font-size: var(--text-lg); margin: 0; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .top-health { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; padding: 0 var(--space-2); min-height: var(--control-sm); border-radius: var(--radius-sm); white-space: nowrap; }
+.top-health[hidden] { display: none; }
 .top-health:hover { background: var(--color-hover); text-decoration: none; color: var(--color-text); }
 .top-health b { color: var(--color-text); font-weight: var(--weight-medium); }
 .search-trigger {
@@ -212,7 +213,7 @@ a.chip:hover { color: var(--color-accent); text-decoration: none; box-shadow: in
 .bar.crit > i { background: var(--color-danger); }
 .bar.thin { height: 4px; }
 .bar.fat { height: 8px; }
-.cellbar { display: flex; align-items: center; gap: var(--space-2); min-width: 110px; }
+.cellbar { display: flex; align-items: center; gap: var(--space-2); min-width: 96px; }
 .cellbar .bar { flex: 1; }
 .cellbar span { width: 58px; text-align: right; font-variant-numeric: tabular-nums; font-size: var(--text-xs); }
 
@@ -309,6 +310,8 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 .tbl tbody tr:last-child td { border-bottom: 0; }
 .tbl td.r, .tbl th.r { text-align: right; }
 .tbl td.num, .tbl td.r { white-space: nowrap; }
+.tbl td.fluid { width: 100%; max-width: 0; }
+.tbl td.fluid .cmd { max-width: 100%; }
 .tbl td.acts { text-align: right; white-space: nowrap; padding: 2px var(--space-2); }
 .tbl td.acts .ib { opacity: .7; }
 .tbl tr:hover td.acts .ib, .tbl td.acts .ib:focus-visible { opacity: 1; }
@@ -337,6 +340,8 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 
 .lg-bar { align-items: flex-end; }
 .lg-bar .field { gap: 2px; }
+
+@media (max-width: 1360px) { .hide-md { display: none !important; } }
 
 /* key/value lists ----------------------------------------------------------------------- */
 .kv { display: flex; justify-content: space-between; gap: var(--space-2); font-size: var(--text-xs); }
