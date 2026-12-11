@@ -1829,9 +1829,9 @@ function ctrAction(c, a, anchor, after) {
 // generic live log viewer used by drawers; returns a stop() function
 function logView(host, url, fmtLine, height = '') {
   host.innerHTML = `<div class="toolbar" style="margin:0 0 10px">
-      <div class="search">${ic('search')}<input class="in" data-lq placeholder="Filter lines…"></div>
+      <div class="search">${ic('search')}<input class="in" data-lq placeholder="Filter lines…" aria-label="Filter lines"></div>
       <label class="check"><span class="switch"><input type="checkbox" data-lf checked><i></i></span>Follow</label>
-      <div class="r"><span class="mute num" data-ln></span><button class="ib" data-ldl title="Download">${ic('download')}</button></div></div>
+      <div class="r"><span class="mute num" data-ln></span><button class="ib" data-ldl aria-label="Download lines" data-tip="Download">${ic('download')}</button></div></div>
     <div class="logview short" data-lv ${height ? `style="height:${height}"` : ''}></div>`;
   const lv = $('[data-lv]', host);
   const lines = [];
@@ -2535,26 +2535,26 @@ P.nginx = {
   every: 5000,
   mount(el, q) {
     this.el = el;
-    this.tab = q.get('tab') || 'sites';
-    this.q = ''; this.d = null; this.stopLog = null; this.logKind = 'access';
+    this.tab = ['sites', 'traffic', 'logs'].includes(q.get('tab')) ? q.get('tab') : 'sites';
+    this.q = q.get('q') || ''; this.d = null; this.stopLog = null; this.logKind = 'access';
     el.innerHTML = `
-      <div id="ng-test"></div>
-      <div class="summary" id="ng-sum">${'<div class="card"><div class="skel"></div><div class="skel"></div></div>'.repeat(5)}</div>
-      <div class="toolbar">
-        <div class="btn-group" id="ng-ctl"></div>
-        <div class="r"><button class="btn" id="ng-conf">${ic('edit')}nginx.conf</button><button class="btn pri" id="ng-new">${ic('plus')}New site</button></div>
+      <div class="ph">
+        <div class="tabs" id="ng-tabs" aria-label="Nginx">
+          <button data-t="sites">${ic('globe')}Sites <span class="cnt" id="ng-n"></span></button>
+          <button data-t="traffic">${ic('activity')}Traffic</button>
+          <button data-t="logs">${ic('list')}Logs</button>
+        </div>
+        <div class="r" id="ng-ctl"></div>
       </div>
-      <div class="tabs" id="ng-tabs">
-        <button data-t="sites">${ic('globe')}Sites <span class="cnt" id="ng-n"></span></button>
-        <button data-t="traffic">${ic('activity')}Traffic</button>
-        <button data-t="logs">${ic('list')}Logs</button>
-      </div>
-      <div id="ng-b"><div class="card"><div class="skel"></div><div class="skel"></div></div></div>`;
+      <div class="strip" id="ng-sum">${'<div class="stat"><div class="skel"></div><div class="skel"></div></div>'.repeat(5)}</div>
+      <div id="ng-b" class="fill col"><div class="card"><div class="skel"></div><div class="skel"></div></div></div>`;
     $('#ng-tabs', el).onclick = e => { const b = e.target.closest('[data-t]'); if (b) { this.tab = b.dataset.t; this.syncTabs(); this.render(true); } };
-    $('#ng-ctl', el).onclick = e => { const b = e.target.closest('[data-c]'); if (b) this.ctl(b.dataset.c, b); };
-    $('#ng-test', el).onclick = e => { const b = e.target.closest('[data-c]'); if (b) this.ctl(b.dataset.c, b); };
-    $('#ng-new', el).onclick = () => this.newSite();
-    $('#ng-conf', el).onclick = () => this.d && ngxEdit(this.d.conf, () => this.poll().catch(() => { }));
+    $('#ng-ctl', el).onclick = e => {
+      const b = e.target.closest('[data-c]'); if (b) return this.ctl(b.dataset.c, b);
+      if (e.target.closest('#ng-new')) return this.newSite();
+      const m = e.target.closest('#ng-more'); if (m) { e.stopPropagation(); this.ctlMenu(m); }
+    };
+    $('#ng-sum', el).onclick = e => { if (e.target.closest('[data-testout]')) this.showTest(); if (e.target.closest('[data-tab]')) { this.tab = e.target.closest('[data-tab]').dataset.tab; this.syncTabs(); this.render(true); } };
     $('#ng-b', el).onclick = e => this.click(e);
     $('#ng-b', el).onchange = e => {
       const t = e.target.closest('[data-en]'); if (!t || !this.d) return;
@@ -2564,15 +2564,39 @@ P.nginx = {
     this.syncTabs();
   },
   unmount() { this.stopLog && this.stopLog(); this.stopLog = null; },
-  syncTabs() { $$('#ng-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === this.tab)); },
-  async poll() { const d = await api('/api/nginx'); if (pageId !== 'nginx') return; this.d = d; this.render(); },
+  syncTabs() {
+    $$('#ng-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === this.tab));
+    setQuery({ tab: this.tab === 'sites' ? '' : this.tab, q: this.tab === 'sites' ? this.q : '' });
+  },
+  async poll() {
+    try { const d = await api('/api/nginx'); if (pageId !== 'nginx') return; this.d = d; this.render(); }
+    catch (e) { if (!this.d) { $('#ng-b').innerHTML = `<div class="card fill">${errorState(e.message, 'ng-retry')}</div>`; $('#ng-retry').onclick = () => this.poll().catch(() => { }); } throw e; }
+  },
+  showTest() {
+    const d = this.d;
+    const o = drawer({ title: `${ic('alert')} Config test failing`, sub: 'Nginx keeps serving its last good config, but reloads and restarts are blocked until this is fixed.',
+      body: `<pre class="out" style="max-height:none">${esc(d.test.out)}</pre>`,
+      foot: `<button class="btn" data-ed>${ic('edit')}Edit nginx.conf</button><button class="btn pri" data-rt>${ic('restart')}Re-test</button>` });
+    $('[data-rt]', o.el).onclick = () => { o.close(); this.ctl('test'); };
+    $('[data-ed]', o.el).onclick = () => { o.close(); ngxEdit(d.conf, () => this.poll().catch(() => { })); };
+  },
+  ctlMenu(anchor) {
+    const d = this.d; if (!d) return;
+    const sv = d.service, on = sv.ActiveState === 'active';
+    showMenu(anchor, [
+      on ? { label: 'Restart', icon: 'power', fn: () => this.ctl('restart') } : null,
+      on ? { label: 'Stop nginx…', icon: 'stop', cls: 'crit', fn: () => this.ctl('stop') } : { label: 'Start nginx', icon: 'play', fn: () => this.ctl('start') },
+      d.unit ? { label: 'Start at boot', icon: 'rocket', checked: sv.UnitFileState === 'enabled', fn: () => this.ctl(sv.UnitFileState === 'enabled' ? 'disable' : 'enable') } : null,
+      '-',
+      { label: 'Edit nginx.conf', icon: 'edit', fn: () => ngxEdit(d.conf, () => this.poll().catch(() => { })) },
+    ].filter(Boolean));
+  },
   render(tabChanged = false) {
     const d = this.d;
     if (!d) return;
     if (!d.installed) {
-      $('#ng-sum').innerHTML = ''; $('#ng-ctl').innerHTML = ''; $('#ng-tabs').classList.add('hide');
-      $('#ng-new').classList.add('hide'); $('#ng-conf').classList.add('hide');
-      $('#ng-b').innerHTML = `<div class="card empty">${ic('globe')}<b>Nginx isn't installed</b><span class="mute">Install it with <span class="mono">sudo apt install nginx</span> (or your distro's package manager), then come back here.</span></div>`;
+      $('#ng-sum').classList.add('hide'); $('#ng-tabs').closest('.ph').classList.add('hide');
+      $('#ng-b').innerHTML = `<div class="card fill"><div class="empty">${ic('globe')}<b>Nginx isn't installed</b><span>Install it with <span class="mono">sudo apt install nginx</span> (or your distro's package manager), then come back here.</span></div></div>`;
       return;
     }
     const sv = d.service, on = sv.ActiveState === 'active';
@@ -2581,22 +2605,18 @@ P.nginx = {
     const lastHour = st.perMin.reduce((a, b) => a + b, 0);
     const err5 = total ? st.status[5] / total * 100 : 0;
     const en = d.sites.filter(s => s.enabled).length;
-    $('#ng-test').innerHTML = d.test.ok ? '' : `<div class="card" style="border-color:var(--color-danger);margin-bottom:16px"><div class="card-h"><h3 class="crit-t">${ic('alert')} Config test failing</h3><div class="r"><button class="btn sm" data-c="test">${ic('restart')}Re-test</button></div></div>
-      <pre class="out">${esc(d.test.out)}</pre><div class="mute" style="font-size:12.5px;margin-top:8px">Nginx keeps serving its last good config, but reloads and restarts are blocked until this is fixed.</div></div>`;
-    const state = on ? ['ok-t', 'Running'] : sv.ActiveState === 'failed' ? ['crit-t', 'Failed'] : ['warn-t', 'Stopped'];
+    const state = on ? ['ok', 'Running'] : sv.ActiveState === 'failed' ? ['crit', 'Failed'] : ['warn', 'Stopped'];
     const stSub = on ? `${since ? 'up ' + fmtDur((Date.now() - since) / 1000) + ' · ' : ''}${plural(d.workers, 'worker')}` : d.unit ? (sv.UnitFileState === 'enabled' ? 'starts at boot' : 'not started at boot') : 'no systemd unit';
-    const errCls = err5 >= 5 ? 'crit-t' : err5 >= 1 ? 'warn-t' : '';
-    $('#ng-sum').innerHTML = [
-      ['Status', `<span class="${state[0]}">${state[1]}</span>`, stSub, ''],
-      ['Config', d.test.ok ? '<span class="ok-t">Valid</span>' : '<span class="crit-t">Broken</span>', `nginx ${esc(d.version || '?')}`, ''],
-      ['Sites', `${en}<span class="mute" style="font-size:16px"> / ${d.sites.length}</span>`, 'enabled', ''],
-      ['Requests', lastHour.toLocaleString(), 'in the last hour', ''],
-      ['Server errors', total ? err5.toFixed(err5 < 10 ? 1 : 0) + '%' : '—', total ? `5xx in the last ${total.toLocaleString()} requests` : 'no access log yet', errCls],
-    ].map(([l, v, s, c]) => `<div class="card"><div class="label">${l}</div><div class="big ${c}">${v}</div><div class="label">${s}</div></div>`).join('');
-    $('#ng-ctl').innerHTML = `<button data-c="test">${ic('check')}Test</button>` +
-      (on ? `<button data-c="reload">${ic('restart')}Reload</button><button data-c="restart">${ic('power')}Restart</button><button data-c="stop">${ic('stop')}Stop</button>`
-          : `<button data-c="start">${ic('play')}Start</button>`) +
-      (d.unit ? `<button data-c="${sv.UnitFileState === 'enabled' ? 'disable' : 'enable'}" title="Start nginx when the machine boots">${ic('rocket')}Boot: ${sv.UnitFileState === 'enabled' ? 'on' : 'off'}</button>` : '');
+    const errCls = err5 >= 5 ? 'crit' : err5 >= 1 ? 'warn' : '';
+    $('#ng-sum').innerHTML = `
+      <div class="stat ${state[0] === 'ok' ? '' : state[0]}"><span class="stat-l">Status</span><span class="stat-v"><span class="badge ${state[0]}">${state[1]}</span></span><span class="stat-s">${stSub}</span></div>
+      ${d.test.ok ? `<div class="stat"><span class="stat-l">Config</span><span class="stat-v"><span class="badge ok">Valid</span></span><span class="stat-s">nginx ${esc(d.version || '?')}</span></div>`
+        : `<button class="stat crit" data-testout><span class="stat-l">Config</span><span class="stat-v"><span class="badge crit">Test failing</span></span><span class="stat-s">reloads blocked · view error</span></button>`}
+      <button class="stat" data-tab="sites"><span class="stat-l">Sites</span><span class="stat-v">${en}<small class="mute"> / ${d.sites.length}</small></span><span class="stat-s">enabled</span></button>
+      <button class="stat" data-tab="traffic"><span class="stat-l">Requests</span><span class="stat-v">${lastHour.toLocaleString()}</span><span class="stat-s">in the last hour</span></button>
+      <button class="stat ${errCls}" data-tab="traffic"><span class="stat-l">Server errors</span><span class="stat-v">${total ? err5.toFixed(err5 < 10 ? 1 : 0) + '%' : '—'}</span><span class="stat-s">${total ? `5xx in the last ${total.toLocaleString()} requests` : 'no access log yet'}</span></button>`;
+    $('#ng-ctl').innerHTML = `<button class="btn sm" data-c="test">${ic('check')}Test</button>${on ? `<button class="btn sm" data-c="reload" ${d.test.ok ? '' : 'disabled'}>${ic('restart')}Reload</button>` : `<button class="btn sm" data-c="start">${ic('play')}Start</button>`}
+      <button class="ib" id="ng-more" aria-label="More nginx actions" aria-haspopup="menu">${ic('more')}</button><button class="btn pri sm" id="ng-new">${ic('plus')}New site</button>`;
     $('#ng-n').textContent = d.sites.length;
     const body = $('#ng-b');
     if (this.tab !== 'logs' && this.stopLog) { this.stopLog(); this.stopLog = null; }
@@ -2607,57 +2627,58 @@ P.nginx = {
   renderSites(body, fresh) {
     const d = this.d;
     if (fresh || !$('#ng-sq', body)) {
-      body.innerHTML = `<div class="toolbar" style="margin-top:0"><div class="search">${ic('search')}<input class="in" id="ng-sq" placeholder="Site, domain, upstream…  ( / )" value="${esc(this.q)}"></div>
-        <div class="r mute" style="font-size:12.5px">${d.layout === 'debian' ? 'sites-available → sites-enabled' : 'conf.d'} · <span class="mono">${esc(d.confDir)}</span></div></div><div id="ng-sl"></div>`;
-      $('#ng-sq', body).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.renderSites(body); }, 120);
+      body.innerHTML = `<div class="card flush fill"><div class="card-h">${searchBox('ng-sq', 'Site, domain, upstream…  ( / )', this.q)}
+        <div class="r mute" style="font-size:var(--text-xs)">${d.layout === 'debian' ? 'sites-available → sites-enabled' : 'conf.d'} · <span class="mono">${esc(d.confDir)}</span></div></div><div class="tbl-wrap" id="ng-sl"></div></div>`;
+      $('#ng-sq', body).oninput = debounce(e => { this.q = e.target.value.toLowerCase(); this.syncTabs(); this.renderSites(body); }, 120);
     }
-    const q = this.q;
+    const q = this.q.toLowerCase();
     const list = d.sites.filter(s => !q || JSON.stringify([s.name, s.servers]).toLowerCase().includes(q));
-    $('#ng-sl', body).innerHTML = list.length ? `<div class="card flush"><div class="tbl-wrap"><table class="tbl"><thead><tr>
-        <th>Site</th><th>Domains</th><th class="hide-sm">Listens</th><th class="hide-sm">Sends to</th><th title="Enabled">On</th><th></th></tr></thead><tbody>
+    $('#ng-sl', body).innerHTML = list.length ? `<table class="tbl"><thead><tr>
+        <th>Site</th><th>Domains</th><th class="hide-sm">Listens</th><th class="hide-sm">Sends to</th><th data-col="Enabled">On</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
       ${list.map(s => {
         const names = [...new Set(s.servers.flatMap(v => v.names))];
         const listen = [...new Set(s.servers.flatMap(v => v.listen.map(l => l.replace(/^\[::\]:/, '').replace(/^0\.0\.0\.0:/, ''))))];
         const ssl = s.servers.some(v => v.ssl);
         const link = ngxDomains(s)[0];
         const targets = [...new Set(s.servers.map(ngxTarget).filter(Boolean))];
+        const nm = esc(ngxName(s));
         return `<tr class="click" data-sid="${esc(s.id)}">
-          <td><div class="row" style="gap:10px"><span class="dot ${s.enabled ? 'ok' : ''}"></span><div style="min-width:0"><div style="font-weight:600" class="trunc">${esc(ngxName(s))}${ssl ? ` <span class="badge ok">${ic('lock')}HTTPS</span>` : ''}</div><div class="sub mono trunc">${esc(s.id)}</div></div></div></td>
-          <td>${names.length ? names.slice(0, 3).map(n => n === '_' ? '<span class="chip" title="server_name _ — catch-all">any</span>' : `<span class="chip">${esc(n)}</span>`).join(' ') + (names.length > 3 ? ` <span class="mute">+${names.length - 3}</span>` : '') : '<span class="dim">—</span>'}</td>
-          <td class="hide-sm mono">${listen.length ? esc(listen.join(', ')) : '<span class="dim">—</span>'}</td>
-          <td class="hide-sm trunc" style="max-width:280px">${targets.join('<br>') || `<span class="dim">${s.servers.length ? '—' : 'no server block'}</span>`}</td>
-          <td><label class="switch" title="${s.enabled ? 'Enabled' : 'Disabled'}"><input type="checkbox" data-en="${esc(s.id)}" ${s.enabled ? 'checked' : ''}><i></i></label></td>
-          <td class="acts">${link && s.enabled ? `<a class="ib" href="${ssl ? 'https' : 'http'}://${esc(link)}" target="_blank" rel="noopener" title="Open ${esc(link)}">${ic('ext')}</a>` : ''}
-            <button class="ib" data-a="edit" title="Edit">${ic('edit')}</button><button class="ib" data-a="more" title="More">${ic('more')}</button></td></tr>`;
-      }).join('')}</tbody></table></div></div>`
-      : `<div class="card empty">${ic(q ? 'search' : 'globe')}<b>${q ? 'No sites match' : 'No sites yet'}</b>${q ? '' : '<span class="mute">Create one with <b>New site</b>.</span>'}</div>`;
+          <td><div style="min-width:0"><div class="trunc"><b>${nm}</b>${ssl ? ` <span class="badge ok">${ic('lock')}HTTPS</span>` : ''}${s.enabled ? '' : ' <span class="badge mute">disabled</span>'}</div><div class="sub mono trunc">${esc(s.id)}</div></div></td>
+          <td>${names.length ? names.slice(0, 3).map(n => n === '_' ? '<span class="chip" data-tip="server_name _ (catch-all)">any</span>' : `<span class="chip">${esc(n)}</span>`).join(' ') + (names.length > 3 ? ` <span class="mute">+${names.length - 3}</span>` : '') : '<span class="mute">—</span>'}</td>
+          <td class="hide-sm mono">${listen.length ? esc(listen.join(', ')) : '<span class="mute">—</span>'}</td>
+          <td class="hide-sm trunc" style="max-width:280px">${targets.join('<br>') || `<span class="mute">${s.servers.length ? '—' : 'no server block'}</span>`}</td>
+          <td><label class="switch" data-tip="${s.enabled ? 'Enabled' : 'Disabled'}"><input type="checkbox" data-en="${esc(s.id)}" ${s.enabled ? 'checked' : ''} aria-label="Enable ${nm}"><i></i></label></td>
+          <td class="acts">${link && s.enabled ? `<a class="ib" href="${ssl ? 'https' : 'http'}://${esc(link)}" target="_blank" rel="noopener" aria-label="Open ${esc(link)}" data-tip="Open ${esc(link)}">${ic('ext')}</a>` : ''}
+            <button class="ib" data-a="edit" aria-label="Edit ${nm}" data-tip="Edit">${ic('edit')}</button><button class="ib" data-a="more" aria-label="More actions for ${nm}">${ic('more')}</button></td></tr>`;
+      }).join('')}</tbody></table>`
+      : `<div class="empty">${ic(q ? 'search' : 'globe')}<b>${q ? 'No sites match' : 'No sites yet'}</b>${q ? 'Try a different search.' : '<span>Create one with <b>New site</b>.</span>'}</div>`;
   },
   renderTraffic(body) {
     const st = this.d.stats, total = st.status.reduce((a, b) => a + b, 0);
     if (!st.lines) {
-      body.innerHTML = `<div class="card empty">${ic('activity')}<b>No requests in the access log yet</b><span class="mute mono">${esc(st.file)}</span></div>`;
+      body.innerHTML = `<div class="card fill"><div class="empty">${ic('activity')}<b>No requests in the access log yet</b><span class="mono">${esc(st.file)}</span></div></div>`;
       return;
     }
     const span = st.to - st.from;
     const cls = [['2xx', 2, ''], ['3xx', 3, ''], ['4xx', 4, 'warn'], ['5xx', 5, 'crit']];
-    const top = rows => rows.length ? rows.map(r => `<div class="kv" style="margin-bottom:5px"><span class="mono" title="${esc(r.k)}" style="color:var(--color-text);overflow:hidden;text-overflow:ellipsis">${esc(r.k)}</span><span class="num">${r.n.toLocaleString()}</span></div>`).join('') : '<div class="mute">—</div>';
+    const top = rows => rows.length ? rows.map(r => `<div class="kv" style="margin-bottom:var(--space-1)"><span class="mono trunc" title="${esc(r.k)}" style="color:var(--color-text)">${esc(r.k)}</span><span class="num">${r.n.toLocaleString()}</span></div>`).join('') : '<div class="mute">—</div>';
     body.innerHTML = `
-      <div class="card" style="margin-bottom:16px"><div class="card-h"><h3>${ic('activity')} Requests per minute · last hour</h3><div class="r mute num" style="font-size:12px">peak ${Math.max(...st.perMin)}/min</div></div>
-        <canvas class="spark" id="ng-spark" style="height:90px"></canvas></div>
-      <div class="grid g3">
-        <div class="card"><div class="card-h"><h3>Status codes</h3></div>
-          ${cls.map(([l, i, c]) => { const p = total ? st.status[i] / total * 100 : 0; return `<div style="margin-bottom:10px"><div class="kv"><span>${l}</span><span class="num">${st.status[i].toLocaleString()} · ${p.toFixed(1)}%</span></div>${bar(p, c, 'thin')}</div>`; }).join('')}
-          <div class="mute" style="font-size:12px;margin-top:6px">Last ${st.lines.toLocaleString()} requests${span > 0 ? ` over ${fmtDur(span)}` : ''} · ${fmtB(st.bytes)} sent</div></div>
-        <div class="card"><div class="card-h"><h3>Top paths</h3></div>${top(st.paths)}</div>
-        <div class="card"><div class="card-h"><h3>Top clients</h3></div>${top(st.ips)}</div>
-      </div>
-      ${st.lastErr.length ? `<div class="card" style="margin-top:16px"><div class="card-h"><h3 class="crit-t">${ic('alert')} Recent errors</h3><div class="r"><button class="btn sm" data-a="errlog">${ic('list')}Error log</button></div></div><pre class="out">${esc(st.lastErr.join('\n'))}</pre></div>` : ''}`;
+      <div class="card" style="flex:none"><div class="card-h"><h3>${ic('activity')} Requests per minute · last hour</h3><div class="r mute num" style="font-size:var(--text-xs)">peak ${Math.max(...st.perMin)}/min</div></div>
+        <canvas class="spark" id="ng-spark" style="height:72px" role="img" aria-label="Requests per minute, peak ${Math.max(...st.perMin)}"></canvas></div>
+      <div class="grid g3 fill">
+        <div class="card flex"><div class="card-h"><h3>Status codes</h3></div><div class="card-b">
+          ${cls.map(([l, i, c]) => { const p = total ? st.status[i] / total * 100 : 0; return `<div style="margin-bottom:var(--space-2)"><div class="kv"><span>${l}</span><span class="num">${st.status[i].toLocaleString()} · ${p.toFixed(1)}%</span></div>${bar(p, c, 'thin')}</div>`; }).join('')}
+          <div class="mute" style="font-size:var(--text-xs);margin-top:var(--space-1)">Last ${st.lines.toLocaleString()} requests${span > 0 ? ` over ${fmtDur(span)}` : ''} · ${fmtB(st.bytes)} sent</div>
+          ${st.lastErr.length ? `<button class="btn sm" style="margin-top:var(--space-3)" data-a="errlog">${ic('alert')}${plural(st.lastErr.length, 'recent error')} · open error log</button>` : ''}</div></div>
+        <div class="card flex"><div class="card-h"><h3>Top paths</h3></div><div class="card-b">${top(st.paths)}</div></div>
+        <div class="card flex"><div class="card-h"><h3>Top clients</h3></div><div class="card-b">${top(st.ips)}</div></div>
+      </div>`;
     requestAnimationFrame(() => spark($('#ng-spark'), st.perMin, '--chart-1'));
   },
   renderLogs(body) {
     this.stopLog && this.stopLog();
-    body.innerHTML = `<div class="btn-group" id="ng-lk" style="margin-bottom:10px"><button data-k="access" class="${this.logKind === 'access' ? 'on' : ''}">Access log</button><button data-k="error" class="${this.logKind === 'error' ? 'on' : ''}">Error log</button></div><div id="ng-lv"></div>`;
-    $('#ng-lk', body).onclick = e => { const b = e.target.closest('[data-k]'); if (b && b.dataset.k !== this.logKind) { this.logKind = b.dataset.k; this.renderLogs(body); } };
+    body.innerHTML = `<div class="card fill flex"><div class="card-h">${chipBar('ng-lk', [['access', 'Access log'], ['error', 'Error log']], this.logKind, 'Log file')}</div><div id="ng-lv" class="col fill" style="padding:0 var(--space-4) var(--space-4)"></div></div>`;
+    $('#ng-lk', body).onclick = e => { const b = e.target.closest('[data-f]'); if (b && b.dataset.f !== this.logKind) { this.logKind = b.dataset.f; this.renderLogs(body); } };
     const kind = this.logKind;
     const fmt = l => {
       let c = '';
@@ -2665,7 +2686,8 @@ P.nginx = {
       else { const m = l.match(/" ([45])\d\d /); c = m ? (m[1] === '5' ? 'p3' : 'p4') : ''; }
       return `<div class="ll ${c}"><span class="msg">${esc(l)}</span></div>`;
     };
-    this.stopLog = logView($('#ng-lv', body), `/api/nginx/logs?kind=${kind}`, fmt, 'calc(100vh - 330px)');
+    this.stopLog = logView($('#ng-lv', body), `/api/nginx/logs?kind=${kind}`, fmt);
+    const lv = $('#ng-lv [data-lv]'); if (lv) { lv.style.flex = '1'; lv.style.minHeight = '0'; lv.style.height = 'auto'; }
   },
   click(e) {
     const b = e.target.closest('[data-a]');
@@ -2694,7 +2716,11 @@ P.nginx = {
     if (action === 'delete' && !(await confirmBox(`Delete ${esc(name)}?`, `<span class="mono">${esc(s.id)}</span> is removed from disk. This can't be undone.`, { ok: 'Delete', danger: true, typed: name }))) return;
     if (action === 'disable' && /^default/.test(s.name) && !(await confirmBox(`Disable ${esc(name)}?`, 'This is the default site. Requests that match no other site will be answered by whichever site nginx picks next — or not at all.', { ok: 'Disable' }))) return this.render();
     const msg = { enable: `${name} enabled`, disable: `${name} disabled`, delete: `${name} deleted` }[action];
-    try { await post('/api/nginx/site', { action, id: s.id }); toast(msg, 'ok'); }
+    try {
+      await post('/api/nginx/site', { action, id: s.id });
+      const inv = { enable: 'disable', disable: 'enable' }[action];
+      toast(msg, 'ok', 3500, inv ? { label: 'Undo', fn: () => this.siteAction(s, inv) } : null);
+    }
     catch (e) { if (/config test/.test(e.message)) ngxTestFail(e.message); else toast(e.message, 'crit', 6000); }
     this.poll().catch(() => { });
   },
@@ -2721,17 +2747,25 @@ P.nginx = {
     const v = { type: 'proxy', domains: '', port: 80, upstream: '', root: '/var/www/', target: '' };
     let dirty = !!prefill;
     const body = `
-      <div class="btn-group" data-type style="margin-bottom:14px">${Object.entries(NGX_TPL).map(([k, t]) => `<button data-v="${k}" title="${t.d}">${t.l}</button>`).join('')}</div>
-      <div class="field-row"><div class="field"><label>Name</label><input class="in mono" name="name" placeholder="myapp" autocomplete="off"><div class="hint">Becomes the file name</div></div>
-        <div class="field"><label>Domains</label><input class="in mono" name="domains" placeholder="app.example.com www.app.example.com" autocomplete="off"><div class="hint">Space separated. Leave empty to match any.</div></div></div>
-      <div class="field-row" style="margin-top:12px"><div class="field"><label>Listen port</label><input class="in mono" name="port" type="number" min="1" max="65535" value="80"></div>
-        <div class="field" data-for="proxy"><label>App address</label><input class="in mono" name="upstream" placeholder="127.0.0.1:3000 or just 3000"></div>
-        <div class="field hide" data-for="static"><label>Folder</label><input class="in mono" name="root" value="/var/www/"></div>
-        <div class="field hide" data-for="redirect"><label>Redirect to</label><input class="in mono" name="target" placeholder="https://example.com"></div></div>
-      <div class="field" style="margin-top:14px"><label>Config <span class="mute" style="font-weight:400">— edit freely; nginx tests it before it's kept</span></label><textarea class="in mono" name="conf" rows="14" spellcheck="false" style="font-size:12.5px;white-space:pre;tab-size:4">${esc(prefill)}</textarea></div>
-      <label class="check" style="margin-top:12px"><span class="switch"><input type="checkbox" name="enable" checked><i></i></span>Enable and reload now</label>`;
-    modal({
-      title: prefill ? 'Duplicate site' : 'New site', body, ok: 'Create', wide: true,
+      <div class="seg" data-type role="group" aria-label="Site type">${Object.entries(NGX_TPL).map(([k, t]) => `<button type="button" data-v="${k}" data-tip="${t.d}">${t.l}</button>`).join('')}</div>
+      <div class="field-row"><div class="field"><label for="ns-name">Name</label><input class="in mono" id="ns-name" name="name" placeholder="myapp" autocomplete="off"><div class="hint">Becomes the file name</div></div>
+        <div class="field"><label for="ns-dom">Domains</label><input class="in mono" id="ns-dom" name="domains" placeholder="app.example.com www.app.example.com" autocomplete="off"><div class="hint">Space separated. Leave empty to match any.</div></div></div>
+      <div class="field-row" ><div class="field"><label for="ns-port">Listen port</label><input class="in mono" id="ns-port" name="port" type="number" min="1" max="65535" value="80"></div>
+        <div class="field" data-for="proxy"><label for="ns-up">App address</label><input class="in mono" id="ns-up" name="upstream" placeholder="127.0.0.1:3000 or just 3000"></div>
+        <div class="field hide" data-for="static"><label for="ns-root">Folder</label><input class="in mono" id="ns-root" name="root" value="/var/www/"></div>
+        <div class="field hide" data-for="redirect"><label for="ns-tgt">Redirect to</label><input class="in mono" id="ns-tgt" name="target" placeholder="https://example.com"></div></div>
+      <div class="field" ><label for="ns-conf">Config <span class="mute">(edit freely; nginx tests it before it's kept)</span></label><textarea class="in mono" id="ns-conf" name="conf" rows="14" spellcheck="false" style="font-size:12.5px;white-space:pre;tab-size:4">${esc(prefill)}</textarea></div>
+      <label class="check" ><span class="switch"><input type="checkbox" name="enable" checked><i></i></span>Enable and reload now</label>`;
+    formDrawer({
+      title: prefill ? 'Duplicate site' : 'New site', sub: 'nginx tests the config before it is kept', body, ok: 'Create',
+      validate: f => {
+        const e = {}, n = f('name').value.trim(), port = +f('port').value;
+        if (!n) e.name = 'Give the site a name.';
+        else if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/.test(n)) e.name = 'Use letters, digits, dots, dashes and underscores.';
+        if (!(port >= 1 && port <= 65535)) e.port = 'Use a port between 1 and 65535.';
+        if (!f('conf').value.trim()) e.conf = 'The config is empty.';
+        return e;
+      },
       onOpen: el => {
         const ta = $('[name=conf]', el);
         const sync = () => {
@@ -2748,15 +2782,9 @@ P.nginx = {
         ngxTabKeys(ta);
         sync();
       },
-      onOk: async el => {
-        const name = $('[name=name]', el).value.trim();
-        if (!name) { toast('Give the site a name', 'warn'); return false; }
-        try {
-          await post('/api/nginx/site', { action: 'create', name, content: $('[name=conf]', el).value, enable: $('[name=enable]', el).checked });
-        } catch (e) {
-          if (/config test/.test(e.message)) { ngxTestFail(e.message); return false; }
-          throw e;
-        }
+      onOk: async f => {
+        const name = f('name').value.trim();
+        await post('/api/nginx/site', { action: 'create', name, content: f('conf').value, enable: f('enable').checked });
         toast(`${name} created`, 'ok');
         this.poll().catch(() => { });
       },
@@ -3427,11 +3455,13 @@ const RORDER = { fail: 0, warn: 1, manual: 2, info: 3, pass: 4, skip: 5 };
 
 P.report = {
   mount(el, q) {
-    this.el = el; this.d = null; this.rep = null; this.f = 'problems'; this.mode = store.get('rmode', 'initial'); this.open = new Set(); this.closed = new Set(); this.wasRunning = false;
-    el.innerHTML = `<div id="rp-run" class="card"><div class="skel"></div><div class="skel"></div></div><div id="rp-b" class="mt"></div>`;
+    this.el = el; this.d = null; this.rep = null; this.mode = store.get('rmode', 'initial'); this.open = new Set(); this.closed = new Set(); this.wasRunning = false;
+    this.tab = ['findings', 'manual', 'changes', 'exposure'].includes(q.get('t')) ? q.get('t') : 'findings';
+    this.f = ['problems', 'pass', 'all'].includes(q.get('f')) ? q.get('f') : 'problems';
+    el.innerHTML = `<div id="rp-run"><div class="skel"></div></div><div id="rp-b" class="fill col" style="gap:var(--space-4)"></div>`;
     el.addEventListener('click', e => this.click(e));
     el.addEventListener('change', e => this.change(e));
-    this.load().catch(e => { $('#rp-run').innerHTML = `<div class="empty">${ic('alert')}<b>Couldn't load reports</b>${esc(e.message)}</div>`; });
+    this.load().catch(e => { $('#rp-run').innerHTML = errorState(`Couldn't load reports: ${e.message}`, 'rp-retry'); $('#rp-retry').onclick = () => this.load().catch(() => { }); });
   },
   unmount() { clearTimeout(this.t); },
   async load() {
@@ -3452,23 +3482,30 @@ P.report = {
   lastRun(mode) { const r = (this.d.reports || []).find(x => x.mode === mode); return r ? r.finished * 1000 : 0; },
   renderRun() {
     const d = this.d, j = d.job;
-    const due = m => { const last = this.lastRun(m.id); if (!last) return m.id === 'initial' ? ['warn', 'never run'] : ['mute', 'not run yet']; if (!m.every) return ['ok', 'done ' + ago(last / 1000)]; return Date.now() - last > m.every ? ['warn', 'due · ' + ago(last / 1000)] : ['ok', ago(last / 1000)]; };
+    const due = m => { const last = this.lastRun(m.id); if (!last) return m.id === 'initial' ? ['warn', 'never run'] : ['', 'not run yet']; if (!m.every) return ['', 'done ' + ago(last / 1000)]; return Date.now() - last > m.every ? ['warn', 'due'] : ['', ago(last / 1000)]; };
     const needsTarget = ['initial', 'monthly', 'quarterly'].includes(this.mode);
-    const prog = j.running ? `<div class="rp-prog" role="status" aria-live="polite"><div class="row"><span class="spin"></span><b>Running ${esc((RMODES.find(m => m.id === j.mode) || {}).t || j.mode)} checks…</b><span class="mute">${j.done.length}/${j.total} sections · ${fmtDur(Date.now() / 1000 - j.started)}</span></div>
-      ${bar(j.done.length / j.total * 100, '', 'mt')}<div class="chips mt">${j.done.map(k => `<span class="chip">${ic('check', 'ok-t')}${esc(RSEC[k][1])}</span>`).join('')}</div></div>` : '';
+    const M = RMODES.find(m => m.id === this.mode);
+    const hist = d.reports || [], r = this.rep;
+    const tgtOpen = $('#rp-tdet') ? $('#rp-tdet').open : !!store.get('rtarget', '');
     $('#rp-run').innerHTML = `
-      <div class="card-h"><h3>${ic('report')} Run a check</h3><div class="r mute" style="font-size:12px">Read-only: nothing on the system is changed</div></div>
-      <div class="rp-modes" role="radiogroup" aria-label="Routine">${RMODES.map(m => { const [c, t] = due(m); return `<button class="rp-mode${m.id === this.mode ? ' on' : ''}" role="radio" aria-checked="${m.id === this.mode}" data-mode="${m.id}" ${j.running ? 'disabled' : ''}>
-        <b>${m.t}</b><span>${m.d}</span><span class="badge ${c}">${t}</span></button>`; }).join('')}</div>
-      <div class="rp-go">
-        <div class="field grow ${needsTarget ? '' : 'hide'}" id="rp-tf"><label for="rp-target">Domain or public IP to scan from here <span class="mute">(optional)</span></label>
-          <input class="in mono" id="rp-target" list="rp-dl" placeholder="example.com or 203.0.113.7" value="${esc(store.get('rtarget', d.target || ''))}" autocomplete="off" aria-describedby="rp-t-err" ${j.running ? 'disabled' : ''}>
-          <datalist id="rp-dl"></datalist>
-          <label class="check" style="margin-top:4px"><input type="checkbox" id="rp-auth" ${j.running ? 'disabled' : ''}><span>I own this target or am authorized to scan it</span></label>
-          <div class="hint err-t hide" id="rp-t-err" role="alert"></div></div>
-        <div class="${needsTarget ? '' : 'grow'}"></div>
-        <button class="btn pri" id="rp-go" ${j.running ? 'disabled' : ''}>${ic('play')}Run ${esc(RMODES.find(m => m.id === this.mode).t.toLowerCase())}</button>
-      </div>${prog}`;
+      <div class="ph">
+        <div class="seg rp-modes" role="radiogroup" aria-label="Routine">${RMODES.map(m => { const [c, t] = due(m); return `<button class="rp-mode${m.id === this.mode ? ' on' : ''}" role="radio" aria-checked="${m.id === this.mode}" data-mode="${m.id}" data-tip="${esc(m.d)} Last: ${esc(t)}" ${j.running ? 'disabled' : ''}>${m.t}${c ? ` <span class="badge ${c}">${esc(t)}</span>` : ''}</button>`; }).join('')}</div>
+        <button class="btn pri" id="rp-go" ${j.running ? 'disabled' : ''} data-tip="Read-only: nothing on the system is changed">${ic('play')}Run ${esc(M.t.toLowerCase())}</button>
+        <div class="r">
+          ${hist.length > 1 && r ? `<label class="sr-only" for="rp-hist">Earlier reports</label><select class="in" style="width:auto;min-height:var(--control-sm)" id="rp-hist">${hist.map(h => `<option value="${esc(h.id)}" ${h.id === r.id ? 'selected' : ''}>${esc((RMODES.find(m => m.id === h.mode) || {}).t || h.mode)} · ${new Date(h.finished * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${new Date(h.finished * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${h.counts.fail || 0} fail, ${h.counts.warn || 0} warn</option>`).join('')}</select>` : ''}
+          ${r ? `<button class="btn" id="rp-agent" aria-haspopup="menu" data-tip="A Markdown brief with real command output, ready to paste into a coding agent">${ic('report')}Agent brief</button>` : ''}
+        </div>
+      </div>
+      <p class="mute" style="margin:var(--space-2) 0 0;font-size:var(--text-xs)">${esc(M.d)}</p>
+      ${needsTarget ? `<details class="adv" id="rp-tdet" style="margin-top:var(--space-2)"${tgtOpen ? ' open' : ''}><summary>External scan target <span class="mute">(optional)</span></summary>
+        <div class="rp-go" style="margin-top:var(--space-2)">
+          <div class="field" style="flex:1 1 280px;max-width:420px"><label for="rp-target">Domain or public IP to scan from here</label>
+            <input class="in mono" id="rp-target" list="rp-dl" placeholder="example.com or 203.0.113.7" value="${esc(store.get('rtarget', d.target || ''))}" autocomplete="off" aria-describedby="rp-t-err" ${j.running ? 'disabled' : ''}>
+            <datalist id="rp-dl"></datalist></div>
+          <label class="check" style="min-height:var(--control-md)"><input type="checkbox" id="rp-auth" ${j.running ? 'disabled' : ''}><span>I own this target or am authorized to scan it</span></label>
+        </div><div class="hint err-t hide" id="rp-t-err" role="alert"></div></details>` : ''}
+      ${j.running ? `<div class="rp-prog" role="status" aria-live="polite" style="margin-top:var(--space-3)"><div class="row"><span class="spin"></span><b>Running ${esc((RMODES.find(m => m.id === j.mode) || {}).t || j.mode)} checks…</b><span class="mute">${j.done.length}/${j.total} sections · ${fmtDur(Date.now() / 1000 - j.started)}</span>
+        <span class="mute grow trunc" style="text-align:right">${j.done.length ? 'done: ' + esc(j.done.map(k => RSEC[k][1]).join(', ')) : ''}</span></div>${bar(j.done.length / j.total * 100, '', 'mt')}</div>` : ''}`;
     if (needsTarget && !this.dl) {
       this.dl = true;
       api('/api/nginx').then(n => { const dl = $('#rp-dl'); if (dl && n && n.sites) dl.innerHTML = [...new Set(n.sites.flatMap(ngxDomains))].map(x => `<option value="${esc(x)}">`).join(''); }).catch(() => { });
@@ -3479,10 +3516,11 @@ P.report = {
     const needsTarget = ['initial', 'monthly', 'quarterly'].includes(this.mode);
     const target = needsTarget && tEl ? tEl.value.trim() : '';
     if (target) {
-      if (!/^[a-zA-Z0-9.:\-\[\]\/]+$/.test(target)) { err.textContent = 'Use a hostname or IP address, e.g. example.com'; err.classList.remove('hide'); tEl.focus(); return; }
-      if (!$('#rp-auth').checked) { err.textContent = 'Only scan servers you own or are authorized to test. Tick the box to confirm.'; err.classList.remove('hide'); $('#rp-auth').focus(); return; }
+      const bad = m => { $('#rp-tdet').open = true; err.textContent = m; err.classList.remove('hide'); };
+      if (!/^[a-zA-Z0-9.:\-\[\]\/]+$/.test(target)) { bad('Use a hostname or IP address, e.g. example.com'); tEl.setAttribute('aria-invalid', 'true'); tEl.focus(); return; }
+      if (!$('#rp-auth').checked) { bad('Only scan servers you own or are authorized to test. Tick the box to confirm.'); $('#rp-auth').focus(); return; }
       store.set('rtarget', target);
-    }
+    } else if (tEl) store.set('rtarget', '');
     try { await act(() => post('/api/report/run', { mode: this.mode, target, authorized: !!target })); } catch { return; }
     this.wasRunning = true;
     this.load().catch(() => { });
@@ -3492,7 +3530,8 @@ P.report = {
     let b;
     if ((b = t.closest('[data-mode]')) && !b.disabled) { this.mode = b.dataset.mode; store.set('rmode', this.mode); this.renderRun(); return; }
     if (t.closest('#rp-go')) return this.run();
-    if ((b = t.closest('[data-rf]'))) { this.f = b.dataset.rf; this.renderReport(); return; }
+    if ((b = t.closest('[data-rt]'))) { this.tab = b.dataset.rt; if (b.dataset.rf) this.f = b.dataset.rf; this.renderReport(); return; }
+    if ((b = t.closest('#rp-f [data-f]'))) { this.f = b.dataset.f; this.renderReport(); return; }
     if ((b = t.closest('[data-sec]'))) {
       const s = b.dataset.sec, sec = b.parentElement, now = !sec.classList.contains('open');
       if (now) { this.open.add(s); this.closed.delete(s); } else { this.open.delete(s); this.closed.add(s); }
@@ -3511,7 +3550,11 @@ P.report = {
       ]);
     }
     if (t.closest('#rp-cl-add')) return this.addChange();
-    if ((b = t.closest('[data-cl-del]'))) { act(() => post('/api/report/changes', { delete: +b.dataset.clDel }), 'Removed').then(() => this.load(), () => { }); return; }
+    if ((b = t.closest('[data-cl-del]'))) {
+      const at = +b.dataset.clDel, c = (this.d.changes || []).find(x => x.at === at);
+      confirmBox('Delete this change-log entry?', c ? esc(c.change) : '', { ok: 'Delete', danger: true }).then(ok => ok && act(() => post('/api/report/changes', { delete: at }), 'Removed').then(() => this.load(), () => { }));
+      return;
+    }
     if ((b = t.closest('[data-go]'))) navigate(b.dataset.go);
   },
   async change(e) {
@@ -3539,64 +3582,72 @@ P.report = {
     if (!host) return;
     const r = this.rep;
     if (!r) {
-      host.innerHTML = `<div class="card empty">${ic('report')}<b>No reports yet</b>Pick a routine above and run it. Start with the <b>Initial audit</b>: it covers every section of the checklist (identity, access, SSH, services, ports, firewall, containers, updates, cron, AppArmor, logs, files, TLS and backups).</div>`;
+      host.innerHTML = `<div class="card fill"><div class="empty">${ic('report')}<b>No reports yet</b><span style="max-width:var(--measure)">Pick a routine above and run it. Start with the <b>Initial audit</b>: it covers every section of the checklist (identity, access, SSH, services, ports, firewall, containers, updates, cron, AppArmor, logs, files, TLS and backups).</span></div></div>`;
       return;
     }
+    setQuery({ t: this.tab === 'findings' ? '' : this.tab, f: this.tab === 'findings' && this.f !== 'problems' ? this.f : '' });
     const cs = this.checks();
     const n = { fail: 0, warn: 0, pass: 0, info: 0, manual: 0, skip: 0 };
     cs.forEach(c => n[c.status]++);
     const scored = n.pass + n.warn + n.fail;
     const score = scored ? Math.round((n.pass + n.warn * 0.5) / scored * 100) : 0;
     const grade = n.fail ? 'crit' : n.warn > 3 ? 'warn' : 'ok';
-    const sum = [
-      ['Failing', n.fail, 'need fixing now', n.fail ? 'crit-t' : 'ok-t', 'problems'],
-      ['Warnings', n.warn, 'worth a look', n.warn ? 'warn-t' : '', 'problems'],
-      ['To confirm', n.manual, 'only you can check', n.manual ? 'info-t' : '', 'manual'],
-      ['Passed', n.pass, `${n.info} informational`, 'ok-t', 'all'],
-    ];
-    const visible = c => this.f === 'all' || (this.f === 'problems' ? ['fail', 'warn'].includes(c.status) : this.f === 'manual' ? c.status === 'manual' : c.status === 'pass');
-    const secs = r.sections.map(s => {
-      const list = cs.filter(c => c.sec === s).sort((a, b) => RORDER[a.status] - RORDER[b.status]);
-      const shown = list.filter(visible);
-      if (!list.length || (!shown.length && this.f !== 'all')) return '';
-      const worstS = list.reduce((w, c) => RORDER[c.status] < RORDER[w] ? c.status : w, 'skip');
-      const [cls] = RST[worstS];
-      const isOpen = this.open.has(s) || (this.f !== 'all' && shown.length > 0 && !this.closed.has(s));
-      const cnt = ['fail', 'warn', 'manual'].map(k => { const x = list.filter(c => c.status === k).length; return x ? `<span class="badge ${RST[k][0]}">${x} ${RST[k][2].toLowerCase()}</span>` : ''; }).join('');
-      return `<section class="rsec${isOpen ? ' open' : ''}">
-        <button class="rsec-h" data-sec="${s}" aria-expanded="${isOpen}"><span class="rnum s-${cls}">${RSEC[s][0]}</span><span class="grow"><b>${esc(RSEC[s][1])}</b></span>${cnt || `<span class="badge ok">${ic('check')}all clear</span>`}${ic('chev', 'rchev')}</button>
-        <div class="rsec-b">${shown.map(c => this.checkHTML(c)).join('') || `<div class="mute" style="padding:10px 4px">Nothing in this filter.</div>`}</div>
-      </section>`;
-    }).join('');
-    const hist = (this.d.reports || []);
-    const cl = this.d.changes || [];
-    host.innerHTML = `
-      <div class="rp-head card">
-        <div class="rp-score s-${grade}" role="img" aria-label="Score ${score} out of 100"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15.9" class="trk"/><circle cx="18" cy="18" r="15.9" class="val" stroke-dasharray="${score} 100"/></svg><b>${score}</b></div>
-        <div class="grow" style="min-width:0">
-          <h2>${esc((RMODES.find(m => m.id === r.mode) || {}).t || r.mode)} report</h2>
-          <div class="mute" style="font-size:12.5px">${esc(r.host)} · ${esc(r.os)} · ${new Date(r.finished * 1000).toLocaleString()} · took ${fmtDur(Math.max(1, r.finished - r.started))}${r.target ? ` · scanned <span class="mono">${esc(r.target)}</span>` : ''}${r.root ? '' : ' · <span class="warn-t">not run as root: results incomplete</span>'}</div>
-        </div>
-        <div class="row wrap" style="gap:8px">
-          ${hist.length > 1 ? `<label class="sr-only" for="rp-hist">Earlier reports</label><select class="mini" id="rp-hist">${hist.map(h => `<option value="${esc(h.id)}" ${h.id === r.id ? 'selected' : ''}>${esc((RMODES.find(m => m.id === h.mode) || {}).t || h.mode)} · ${new Date(h.finished * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${new Date(h.finished * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${h.counts.fail || 0}✕ ${h.counts.warn || 0}!</option>`).join('')}</select>` : ''}
-          <button class="btn pri" id="rp-agent" aria-haspopup="menu" title="A Markdown brief with real command output, ready to paste into a coding agent">${ic('report')}Agent brief</button>
-        </div>
-      </div>
-      <div class="summary mt">${sum.map(([l, v, sub, c, f]) => `<button class="card rp-sum${this.f === f ? ' on' : ''}" data-rf="${f}"><div class="label">${l}</div><div class="big ${c}">${v}</div><div class="label">${sub}</div></button>`).join('')}</div>
-      <div class="card mt"><div class="card-h"><h3>${ic('map')} Exposure map at report time</h3><div class="r"><button class="btn sm ghost" data-go="ports">Live map ${ic('ext')}</button></div></div>${portMapHTML(r.ports || [], r.firewall, this.d.inventory, { compact: false })}</div>
-      <div class="toolbar mt"><div class="btn-group" role="tablist" aria-label="Filter checks">${[['problems', 'Problems'], ['manual', 'To confirm'], ['pass', 'Passed'], ['all', 'Everything']].map(([k, v]) => `<button role="tab" aria-selected="${this.f === k}" data-rf="${k}" class="${this.f === k ? 'on' : ''}">${v}</button>`).join('')}</div></div>
-      <div class="rsecs">${secs || `<div class="card empty">${ic('okc')}<b>Nothing to show</b>No checks match this filter.</div>`}</div>
-      <div class="card mt"><div class="card-h"><h3>${ic('edit')} Change log</h3><div class="r mute" style="font-size:12px">Record every change with how to undo it</div></div>
+    const on = (tb, f) => this.tab === tb && (!f || this.f === f);
+    const tile = (l, v, sub, cls, tb, f) => `<button class="stat ${cls}${on(tb, f) ? ' on' : ''}" data-rt="${tb}"${f ? ` data-rf="${f}"` : ''} aria-pressed="${on(tb, f)}"><span class="stat-l">${l}</span><span class="stat-v">${v}</span><span class="stat-s">${sub}</span></button>`;
+    const M = RMODES.find(m => m.id === r.mode) || {};
+    const meta = `${esc(r.host)} · ${esc(r.os)} · ${new Date(r.finished * 1000).toLocaleString()} · took ${fmtDur(Math.max(1, r.finished - r.started))}${r.target ? ` · scanned <span class="mono">${esc(r.target)}</span>` : ''}`;
+    let body = '';
+    if (this.tab === 'findings' || this.tab === 'manual') {
+      const visible = c => this.tab === 'manual' ? c.status === 'manual' || (c.sec === 'manual' && c.status === 'pass') : this.f === 'all' || (this.f === 'problems' ? ['fail', 'warn'].includes(c.status) : c.status === 'pass');
+      const all = this.tab === 'findings' && this.f === 'all';
+      const secs = r.sections.map(s => {
+        const list = cs.filter(c => c.sec === s).sort((a, b) => RORDER[a.status] - RORDER[b.status]);
+        const shown = list.filter(visible);
+        if (!list.length || (!shown.length && !all)) return '';
+        const worstS = list.reduce((w, c) => RORDER[c.status] < RORDER[w] ? c.status : w, 'skip');
+        const [cls] = RST[worstS];
+        const isOpen = this.open.has(s) || (!all && shown.length > 0 && !this.closed.has(s));
+        const cnt = ['fail', 'warn', 'manual'].map(k => { const x = list.filter(c => c.status === k).length; return x ? `<span class="badge ${RST[k][0]}">${x} ${RST[k][2].toLowerCase()}</span>` : ''; }).join('');
+        return `<section class="rsec${isOpen ? ' open' : ''}">
+          <button class="rsec-h" data-sec="${s}" aria-expanded="${isOpen}"><span class="rnum s-${cls}">${RSEC[s][0]}</span><span class="grow"><b>${esc(RSEC[s][1])}</b></span>${cnt || `<span class="badge ok">all clear</span>`}${ic('chev', 'rchev')}</button>
+          <div class="rsec-b">${shown.map(c => this.checkHTML(c)).join('') || `<div class="mute" style="padding:var(--space-2) var(--space-1)">Nothing in this filter.</div>`}</div>
+        </section>`;
+      }).join('');
+      body = `${this.tab === 'findings' ? `<div class="row" style="margin-bottom:var(--space-3)">${chipBar('rp-f', [['problems', 'Problems', n.fail + n.warn], ['pass', 'Passed', n.pass], ['all', 'Everything', cs.length]], this.f, 'Filter checks')}</div>` : `<p class="mute" style="margin:0 0 var(--space-3);font-size:var(--text-xs)">Things iseall can't verify by itself. Tick each one once you've checked it; confirmations expire with the routine's interval.</p>`}
+        <div class="rsecs">${secs || `<div class="empty">${ic('okc')}<b>Nothing to show</b>${this.tab === 'manual' ? 'This routine has nothing for you to confirm.' : 'No checks match this filter.'}</div>`}</div>`;
+    } else if (this.tab === 'exposure') {
+      body = `<div class="row" style="margin-bottom:var(--space-3)"><span class="mute grow" style="font-size:var(--text-xs)">Listening ports when the report ran. Click a port to record why it's open.</span><a class="btn sm ghost" href="#/ports">Live map ${ic('ext')}</a></div>${portMapHTML(r.ports || [], r.firewall, this.d.inventory, { compact: false })}`;
+    } else {
+      const cl = this.d.changes || [];
+      body = `<p class="mute" style="margin:0 0 var(--space-3);font-size:var(--text-xs)">Record every change with how to undo it.</p>
         <div class="rp-cl-form">
           <div class="field"><label for="cl-date">Date</label><input class="in" id="cl-date" type="date" value="${(d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`)(new Date())}"></div>
           <div class="field grow2"><label for="cl-change">Change</label><input class="in" id="cl-change" maxlength="300" placeholder="Closed public 5432, bound Postgres to localhost" aria-describedby="cl-err"></div>
           <div class="field grow2"><label for="cl-reason">Reason</label><input class="in" id="cl-reason" maxlength="300" placeholder="DB should not be internet-facing"></div>
           <div class="field"><label for="cl-ver">Verified by</label><input class="in" id="cl-ver" maxlength="200" placeholder="ss -tlnp, external nmap"></div>
           <div class="field"><label for="cl-rb">Rollback</label><input class="in" id="cl-rb" maxlength="300" placeholder="Restore config"></div>
-          <div class="field"><label class="sr-only" for="rp-cl-add">Add</label><button class="btn" id="rp-cl-add">${ic('plus')}Add</button></div>
+          <div class="field"><button class="btn" id="rp-cl-add">${ic('plus')}Add</button></div>
         </div><div class="hint err-t hide" id="cl-err" role="alert">Describe the change.</div>
-        ${cl.length ? `<div class="tbl-wrap mt"><table class="tbl"><thead><tr><th>Date</th><th>Change</th><th>Reason</th><th>Verified by</th><th>Rollback</th><th></th></tr></thead><tbody>${cl.map(c => `<tr><td class="mono" style="white-space:nowrap">${esc(c.date)}</td><td>${esc(c.change)}</td><td class="mute">${esc(c.reason)}</td><td class="mute">${esc(c.verified)}</td><td class="mute">${esc(c.rollback)}</td><td class="r"><button class="ib crit" data-cl-del="${c.at}" title="Delete entry" aria-label="Delete entry">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="mute mt" style="font-size:12.5px">No changes recorded yet.</div>'}
+        ${cl.length ? `<table class="tbl mt"><thead><tr><th>Date</th><th>Change</th><th>Reason</th><th>Verified by</th><th>Rollback</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${cl.map(c => `<tr><td class="mono" style="white-space:nowrap">${esc(c.date)}</td><td>${esc(c.change)}</td><td class="mute">${esc(c.reason)}</td><td class="mute">${esc(c.verified)}</td><td class="mute">${esc(c.rollback)}</td><td class="acts"><button class="ib" data-cl-del="${c.at}" aria-label="Delete entry" data-tip="Delete entry">${ic('trash')}</button></td></tr>`).join('')}</tbody></table>`
+          : `<div class="empty">${ic('edit')}<b>No changes recorded yet</b>Log what you change after acting on a finding.</div>`}`;
+    }
+    const scroll = $('#rp-pane'), top = scroll ? scroll.scrollTop : 0;
+    host.innerHTML = `
+      <div class="strip" style="grid-template-columns:auto repeat(4,minmax(0,1fr))">
+        <div class="stat row" style="gap:var(--space-3)"><div class="rp-score s-${grade}" role="img" aria-label="Score ${score} out of 100"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15.9" class="trk"/><circle cx="18" cy="18" r="15.9" class="val" stroke-dasharray="${score} 100"/></svg><b>${score}</b></div>
+          <div style="min-width:0"><span class="stat-l">${esc(M.t || r.mode)} report</span><div class="stat-s trunc" style="max-width:260px" title="${esc(r.host + ' · ' + r.os)}">${new Date(r.finished * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}${r.root ? '' : ' · <span class="warn-t">not root: incomplete</span>'}</div></div></div>
+        ${tile('Failing', n.fail, 'need fixing now', n.fail ? 'crit' : '', 'findings', 'problems')}
+        ${tile('Warnings', n.warn, 'worth a look', n.warn ? 'warn' : '', 'findings', 'problems')}
+        ${tile('To confirm', n.manual, 'only you can check', '', 'manual')}
+        ${tile('Passed', n.pass, `${n.info} informational`, '', 'findings', 'pass')}
+      </div>
+      <div class="card flush fill">
+        <div class="card-h"><div class="tabs" aria-label="Report" style="border:0">
+          ${[['findings', 'Findings', n.fail + n.warn], ['manual', 'To confirm', n.manual], ['exposure', 'Exposure', (r.ports || []).length], ['changes', 'Change log', (this.d.changes || []).length]].map(([k, v, c]) => `<button data-rt="${k}" class="${this.tab === k ? 'on' : ''}">${v}${c ? ` <span class="cnt">${c}</span>` : ''}</button>`).join('')}</div>
+          <span class="r mute trunc" style="font-size:var(--text-xs);max-width:50%" title="${esc(meta.replace(/<[^>]+>/g, ''))}">${meta}</span></div>
+        <div class="scroll" id="rp-pane" role="tabpanel" style="padding:var(--space-3) var(--space-4) var(--space-4)">${body}</div>
       </div>`;
+    if (top) $('#rp-pane').scrollTop = top;
   },
   checkHTML(c) {
     const [cls, icon, label] = RST[c.status];
