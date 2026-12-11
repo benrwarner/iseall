@@ -1,0 +1,14 @@
+{
+  "name": "iseall-ui-tools",
+  "private": true,
+  "description": "Dev-only UI tooling (screenshots, contrast, axe, scroll checks). Never shipped: the binary embeds only web/.",
+  "type": "module",
+  "scripts": {
+    "contrast": "node contrast.mjs",
+    "shots": "node shots.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.0",
+    "playwright": "^1.49.0"
+  }
+}

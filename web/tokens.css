@@ -1,0 +1,115 @@
+/* iseall design tokens — the ONLY file allowed to contain literal colours.
+   Palette: https://coolors.co/8ab0ab-3e505b-26413c-1a1d1a-03120e (dark only).
+   Contrast of every text/background pair is checked by tools/ui/contrast.mjs. */
+:root {
+  color-scheme: dark;
+
+  /* palette */
+  --color-bg: #03120E;              /* app background, deepest layer */
+  --color-surface: #1A1D1A;         /* cards, panels, sidebar */
+  --color-surface-raised: #26413C;  /* hover, selected rows, active nav, popovers, drawers */
+  --color-border: #3E505B;          /* borders, dividers, input outlines, gridlines, disabled */
+  --color-accent: #8AB0AB;          /* primary action, links, focus, active indicator, main series */
+
+  /* derived */
+  --color-accent-hover: #A1C2BD;
+  --color-accent-tint: #C5D8D5;     /* second chart series */
+  --color-text: #E8F0EE;
+  --color-text-muted: #A3B8B4;
+  --color-text-subtle: #7A8F8C;     /* spec #6F8582 nudged to pass 4.5:1 on surface; never on raised */
+  --color-on-accent: #03120E;
+  --color-success: #7FB77E;
+  --color-warning: #D9B26A;
+  --color-danger: #D97B6C;          /* icons, bars, fills */
+  --color-danger-text: #E89385;     /* danger-coloured text (passes on surface-raised) */
+  --color-info: var(--color-accent);
+  --color-black: #000000;           /* only for shadows/scrims via color-mix */
+
+  /* status backgrounds (badges, alerts) */
+  --color-success-bg: color-mix(in srgb, var(--color-success) 14%, transparent);
+  --color-warning-bg: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  --color-danger-bg: color-mix(in srgb, var(--color-danger) 14%, transparent);
+  --color-info-bg: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  --color-accent-bg: color-mix(in srgb, var(--color-accent) 12%, transparent);
+
+  /* quiet helpers built from the palette */
+  --color-divider: color-mix(in srgb, var(--color-border) 55%, transparent);
+  --color-grid: color-mix(in srgb, var(--color-border) 45%, transparent);
+  --color-hover: color-mix(in srgb, var(--color-surface-raised) 60%, var(--color-surface));
+  --color-well: color-mix(in srgb, var(--color-bg) 55%, var(--color-surface));
+  --color-scrim: color-mix(in srgb, var(--color-bg) 72%, transparent);
+  --color-selection: color-mix(in srgb, var(--color-accent) 30%, transparent);
+
+  /* chart series: accent, tint, then status hues (max 5 per chart) */
+  --chart-1: var(--color-accent);
+  --chart-2: var(--color-accent-tint);
+  --chart-3: var(--color-warning);
+  --chart-4: var(--color-danger);
+  --chart-5: var(--color-success);
+
+  /* terminal (ANSI) — tuned to sit on --color-bg */
+  --ansi-black: #1A1D1A;   --ansi-bright-black: #6F8582;
+  --ansi-red: #D97B6C;     --ansi-bright-red: #E89385;
+  --ansi-green: #7FB77E;   --ansi-bright-green: #A2CDA1;
+  --ansi-yellow: #D9B26A;  --ansi-bright-yellow: #E6C88F;
+  --ansi-blue: #7FA6C9;    --ansi-bright-blue: #A3C1DC;
+  --ansi-magenta: #B79BC4; --ansi-bright-magenta: #CDB8D6;
+  --ansi-cyan: #8AB0AB;    --ansi-bright-cyan: #C5D8D5;
+  --ansi-white: #E8F0EE;   --ansi-bright-white: #FFFFFF;
+
+  /* type */
+  --font-sans: "Inter", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+  --text-2xl: 32px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --leading: 1.45;
+
+  /* spacing (4px grid) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* shape */
+  --radius-sm: 6px;   /* inputs, buttons */
+  --radius-md: 10px;  /* cards */
+  --radius-lg: 14px;  /* modals, drawers */
+  --radius-full: 999px;
+  --shadow-float: 0 16px 40px -12px color-mix(in srgb, var(--color-black) 70%, transparent);
+
+  /* sizes */
+  --control-sm: 32px;
+  --control-md: 36px;
+  --icon: 16px;
+  --side-w: 232px;
+  --side-w-collapsed: 56px;
+  --topbar-h: 52px;
+  --drawer-w: 600px;
+  --measure: 70ch;
+
+  /* motion */
+  --dur: 160ms;
+  --ease: cubic-bezier(0, 0, .2, 1);
+
+  /* layers */
+  --z-side: 30;
+  --z-scrim: 40;
+  --z-overlay: 41;
+  --z-menu: 45;
+  --z-toast: 60;
+  --z-tip: 70;
+}
+
+@media (pointer: coarse) {
+  :root { --control-sm: 44px; --control-md: 44px; }
+}

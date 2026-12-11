@@ -97,6 +97,10 @@ const IC = {
   pkg: '<path d="m7.5 4.3 9 5.2M21 8v8l-9 5-9-5V8l9-5z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/>',
   report: '<rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 2h6v4H9z"/><path d="m9 14 2 2 4-4"/>',
   map: '<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
+  keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M8 16h8M10 13h4"/>',
+  cols: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
+  rows: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
 };
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${IC[n] || ''}</svg>`;
 
@@ -148,25 +152,49 @@ async function streamText(path, body, onChunk) {
 //  overlays: toast, modal, drawer, menu, confirm
 // ═══════════════════════════════════════════════════════════════════════════
 
-function toast(msg, kind = 'ok', ms = 3500) {
+const TOAST_IC = { ok: 'okc', warn: 'alert', crit: 'alert', info: 'info' };
+// toast(msg, kind, ms, { label, fn }) — the optional action is used for Undo on reversible changes
+function toast(msg, kind = 'ok', ms = 3500, action = null) {
   const t = document.createElement('div');
-  t.className = 'toast';
-  t.innerHTML = `<span class="dot ${kind}"></span><div>${esc(msg)}</div>`;
+  t.className = 'toast ' + kind;
+  t.setAttribute('role', kind === 'crit' ? 'alert' : 'status');
+  t.innerHTML = `${ic(TOAST_IC[kind] || 'info')}<div class="grow">${esc(msg)}</div>${action ? `<button class="btn sm" data-act>${esc(action.label)}</button>` : ''}`;
   $('#toasts').appendChild(t);
-  const kill = () => { t.classList.add('out'); setTimeout(() => t.remove(), 260); };
-  setTimeout(kill, ms);
-  t.onclick = kill;
+  const kill = () => { if (t.classList.contains('out')) return; t.classList.add('out'); setTimeout(() => t.remove(), 200); };
+  setTimeout(kill, action ? Math.max(ms, 6000) : ms);
+  t.onclick = e => { if (action && e.target.closest('[data-act]')) action.fn(); kill(); };
 }
 
+// focus helpers: every overlay traps Tab, closes on Esc (global handler) and returns focus on close
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+function trapFocus(el) {
+  el.addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    const f = $$(FOCUSABLE, el).filter(x => x.offsetParent !== null || x === document.activeElement);
+    if (!f.length) { e.preventDefault(); return; }
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+}
+let ovSeq = 0;
 const overlays = [];
-function openOverlay(cls, html, onClose) {
+function openOverlay(cls, html, onClose, label = '') {
+  const back = document.activeElement;
   const scrim = document.createElement('div');
   scrim.className = 'scrim';
   const el = document.createElement('div');
   el.className = cls;
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.tabIndex = -1;
   el.innerHTML = html;
+  const h = $('h2', el);
+  if (h) { h.id = h.id || 'ov-t' + (++ovSeq); el.setAttribute('aria-labelledby', h.id); } else if (label) el.setAttribute('aria-label', label);
   document.body.append(scrim, el);
   document.documentElement.classList.add('locked');
+  hideTip();
+  trapFocus(el);
   const o = {
     el, closed: false,
     close() {
@@ -176,6 +204,7 @@ function openOverlay(cls, html, onClose) {
       overlays.splice(overlays.indexOf(o), 1);
       if (!overlays.length) document.documentElement.classList.remove('locked');
       onClose && onClose();
+      if (back && back.isConnected && typeof back.focus === 'function') back.focus({ preventScroll: true });
     },
   };
   scrim.onclick = () => o.close();
@@ -183,13 +212,14 @@ function openOverlay(cls, html, onClose) {
   return o;
 }
 
-function drawer({ title, sub = '', head = '', body = '', onClose }) {
-  const o = openOverlay('drawer', `
+function drawer({ title, sub = '', head = '', body = '', foot = '', wide = false, onClose }) {
+  const o = openOverlay('drawer' + (wide ? ' wide' : ''), `
     <div class="drawer-h"><div class="grow" style="min-width:0"><h2>${title}</h2><div class="sub">${sub}</div></div>
-      <div class="row">${head}<button class="ib" data-x title="Close (Esc)">${ic('x')}</button></div></div>
-    <div class="drawer-b">${body}</div>`, onClose);
+      <div class="row">${head}<button class="ib" data-x aria-label="Close" data-tip="Close (Esc)">${ic('x')}</button></div></div>
+    <div class="drawer-b">${body}</div>${foot ? `<div class="drawer-f">${foot}</div>` : ''}`, onClose);
   $('[data-x]', o.el).onclick = () => o.close();
   o.body = $('.drawer-b', o.el);
+  setTimeout(() => { if (!o.closed && !o.el.contains(document.activeElement)) { const f = $('input:not([type=checkbox]),select,textarea', o.body) || o.el; f.focus({ preventScroll: true }); } }, 30);
   return o;
 }
 
@@ -202,6 +232,7 @@ function modal({ title, body = '', ok = 'OK', okCls = 'pri', cancel = 'Cancel', 
       <div class="modal-b"><h2>${title}</h2>${body}</div>
       <div class="modal-f">${cancel ? `<button class="btn ghost" data-c>${esc(cancel)}</button>` : ''}${ok ? `<button class="btn ${okCls}" data-ok>${esc(ok)}</button>` : ''}</div>`,
       () => finish(false));
+    if (/danger/.test(okCls)) o.el.setAttribute('role', 'alertdialog');
     const okBtn = $('[data-ok]', o.el);
     const cBtn = $('[data-c]', o.el);
     if (cBtn) cBtn.onclick = () => o.close();
@@ -224,7 +255,7 @@ function modal({ title, body = '', ok = 'OK', okCls = 'pri', cancel = 'Cancel', 
     if (okBtn) okBtn.onclick = submit;
     o.el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); submit(); } });
     onOpen && onOpen(o.el);
-    setTimeout(() => { const f = $('input:not([type=checkbox]),select,textarea', o.el); f && f.focus(); }, 30);
+    setTimeout(() => { const f = $('input:not([type=checkbox]),select,textarea', o.el) || okBtn || cBtn || o.el; f && f.focus(); }, 30);
   });
 }
 
@@ -240,22 +271,111 @@ function confirmBox(title, msg, { ok = 'Confirm', danger = false, typed = '' } =
   });
 }
 
-let menuEl = null;
-function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
+// menus: role=menu, arrow keys / Home / End, Esc returns focus to the trigger.
+// items: '-' (divider), { head }, or { label, icon, fn, cls, checked, kbd }
+let menuEl = null, menuBack = null;
+function closeMenu(restore = false) {
+  if (!menuEl) return;
+  menuEl.remove(); menuEl = null;
+  document.removeEventListener('click', menuOutside, true);
+  if (restore && menuBack && menuBack.isConnected) menuBack.focus({ preventScroll: true });
+  if (menuBack) menuBack.setAttribute('aria-expanded', 'false');
+  menuBack = null;
+}
+function menuOutside(e) { if (menuEl && !menuEl.contains(e.target)) { if (e.target.closest('[aria-expanded="true"]') === menuBack) e.stopPropagation(); closeMenu(); } }
+function placeFloat(el, anchor) {
+  const r = anchor.getBoundingClientRect();
+  const w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
+  el.style.top = (r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
+}
 function showMenu(anchor, items) {
+  const again = menuEl && menuBack === anchor;
   closeMenu();
+  if (again) return;
   const m = document.createElement('div');
   m.className = 'menu';
-  m.innerHTML = items.map((it, i) => it === '-' ? '<hr>' : `<button data-i="${i}" class="${it.cls || ''}">${ic(it.icon || 'check')}${esc(it.label)}</button>`).join('');
+  m.setAttribute('role', 'menu');
+  m.innerHTML = items.map((it, i) => it === '-' ? '<hr role="separator">' : it.head ? `<div class="mh">${esc(it.head)}</div>`
+    : `<button role="${it.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}" ${it.checked === undefined ? '' : `aria-checked="${!!it.checked}"`} tabindex="-1" data-i="${i}" class="${it.cls || ''}">${ic(it.checked === undefined ? (it.icon || 'check') : it.checked ? 'check' : 'blank')}<span class="grow">${esc(it.label)}</span>${it.kbd ? `<span class="ml">${esc(it.kbd)}</span>` : ''}</button>`).join('');
   document.body.appendChild(m);
-  const r = anchor.getBoundingClientRect();
-  const mw = m.offsetWidth, mh = m.offsetHeight;
-  m.style.left = Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8)) + 'px';
-  m.style.top = (r.bottom + mh + 8 > innerHeight ? Math.max(8, r.top - mh - 6) : r.bottom + 6) + 'px';
-  m.onclick = e => { const b = e.target.closest('[data-i]'); if (b) { e.stopPropagation(); closeMenu(); items[+b.dataset.i].fn(); } };
-  menuEl = m;
-  setTimeout(() => document.addEventListener('click', closeMenu, { once: true }), 0);
+  placeFloat(m, anchor);
+  const btns = $$('button', m);
+  const focusAt = i => { if (btns.length) btns[(i + btns.length) % btns.length].focus(); };
+  m.onclick = e => { const b = e.target.closest('[data-i]'); if (b) { e.stopPropagation(); const it = items[+b.dataset.i]; closeMenu(it.checked === undefined ? false : true); it.fn(); } };
+  m.onkeydown = e => {
+    const i = btns.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); focusAt(i + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); focusAt(i - 1); }
+    else if (e.key === 'Home') { e.preventDefault(); focusAt(0); }
+    else if (e.key === 'End') { e.preventDefault(); focusAt(btns.length - 1); }
+    else if (e.key === 'Tab') { closeMenu(); }
+  };
+  menuEl = m; menuBack = anchor;
+  anchor.setAttribute('aria-haspopup', 'menu');
+  anchor.setAttribute('aria-expanded', 'true');
+  hideTip();
+  focusAt(0);
+  setTimeout(() => document.addEventListener('click', menuOutside, true), 0);
 }
+
+// popover: small non-modal panel anchored to a control (host facts, tile details)
+let popEl = null;
+function closePop() { if (popEl) { popEl.remove(); popEl = null; document.removeEventListener('click', popOutside, true); } }
+function popOutside(e) { if (popEl && !popEl.contains(e.target) && !e.target.closest('[data-pop-open]')) closePop(); }
+function popover(anchor, html, label) {
+  const again = popEl && popEl._a === anchor;
+  closePop();
+  if (again) return null;
+  const p = document.createElement('div');
+  p.className = 'popover';
+  p.setAttribute('role', 'dialog');
+  p.setAttribute('aria-label', label || 'Details');
+  p.innerHTML = html;
+  p._a = anchor;
+  document.body.appendChild(p);
+  placeFloat(p, anchor);
+  popEl = p;
+  setTimeout(() => document.addEventListener('click', popOutside, true), 0);
+  return p;
+}
+
+// tooltips: one delegate for [data-tip] and title attributes (title is moved to data-tip so the
+// native tooltip doesn't double up; icon-only controls get it as their aria-label)
+let tipEl = null, tipFor = null;
+function hideTip() { if (tipEl) { tipEl.remove(); tipEl = null; tipFor = null; } }
+function showTip(t) {
+  let txt = t.dataset.tip;
+  if (!txt && t.matches('.collapsed #side a[data-t]')) txt = t.dataset.t + (($('.cnt', t) || {}).textContent ? ' · ' + $('.cnt', t).textContent : '');
+  if (!txt) return;
+  if (tipFor === t) return;
+  hideTip();
+  tipEl = document.createElement('div');
+  tipEl.className = 'tipbox';
+  tipEl.setAttribute('role', 'tooltip');
+  tipEl.textContent = txt;
+  document.body.appendChild(tipEl);
+  tipFor = t;
+  const r = t.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight;
+  if (t.matches('.nav a, .side-foot a, .side-toggle')) { tipEl.style.left = (r.right + 8) + 'px'; tipEl.style.top = (r.top + (r.height - h) / 2) + 'px'; return; }
+  tipEl.style.left = Math.max(8, Math.min(r.left + (r.width - w) / 2, innerWidth - w - 8)) + 'px';
+  tipEl.style.top = (r.top - h - 6 < 4 ? r.bottom + 6 : r.top - h - 6) + 'px';
+}
+function tipTarget(e) {
+  const t = e.target.closest && e.target.closest('[title],[data-tip],.collapsed #side a[data-t]');
+  if (!t || t.closest('svg') && !t.matches('svg')) return null;
+  if (t.hasAttribute('title')) {
+    const v = t.getAttribute('title');
+    t.removeAttribute('title');
+    if (!v) return null;
+    t.dataset.tip = v;
+    if (!t.getAttribute('aria-label') && !t.textContent.trim()) t.setAttribute('aria-label', v);
+  }
+  return t;
+}
+document.addEventListener('mouseover', e => { const t = tipTarget(e); if (t) showTip(t); else if (tipEl && !(tipFor && tipFor.contains(e.target))) hideTip(); });
+document.addEventListener('focusin', e => { const t = tipTarget(e); if (t && t.matches(':focus-visible')) showTip(t); else hideTip(); });
+['scroll', 'mousedown', 'keydown'].forEach(ev => document.addEventListener(ev, e => { if (ev !== 'keydown' || e.key === 'Escape') hideTip(); }, true));
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  charts — tiny canvas renderer, repaints only when data arrives
@@ -264,8 +384,8 @@ function showMenu(anchor, items) {
 const COL = {};
 function readColors() {
   const cs = getComputedStyle(document.documentElement);
-  for (const k of ['--acc', '--acc-2', '--acc-3', '--ok', '--warn', '--crit', '--info', '--line', '--mute', '--dim', '--text', '--panel']) COL[k] = cs.getPropertyValue(k).trim();
-  COL.font = '10.5px ' + cs.getPropertyValue('--font');
+  for (const k of ['--chart-1', '--chart-2', '--chart-3', '--chart-4', '--chart-5', '--color-success', '--color-warning', '--color-danger', '--color-grid', '--color-text-muted', '--color-text-subtle', '--color-text', '--color-surface', '--color-border']) COL[k] = cs.getPropertyValue(k).trim();
+  COL.font = '10.5px ' + cs.getPropertyValue('--font-sans');
 }
 function rgba(hex, a) {
   if (!hex || hex[0] !== '#') return hex;
@@ -293,6 +413,7 @@ class LineChart {
     this.ctx = this.cv.getContext('2d');
     this.t = []; this.ys = [];
     this.hover = -1;
+    this.off = new Set();
     this.ro = new ResizeObserver(() => this.draw());
     this.ro.observe(el);
     el.addEventListener('mousemove', e => this.onMove(e));
@@ -320,7 +441,7 @@ class LineChart {
     for (let i = 0; i < this.t.length; i++) { const d = Math.abs(this.t[i] - tAt); if (d < bd) { bd = d; best = i; } }
     this.hover = best;
     this.tip.innerHTML = `<div class="mute" style="margin-bottom:3px">${this.o.fmtT(this.t[best])}</div>` +
-      this.o.series.map((se, k) => `<div><i style="background:${COL[se.c] || se.c}"></i>${esc(se.label)} <b>${(se.fmt || this.o.fmt)((this.ys[k] || [])[best] ?? 0)}</b></div>`).join('');
+      this.o.series.map((se, k) => this.off.has(k) ? '' : `<div><i style="background:${COL[se.c] || se.c}"></i>${esc(se.label)} <b>${(se.fmt || this.o.fmt)((this.ys[k] || [])[best] ?? 0)}</b></div>`).join('');
     this.tip.classList.add('on');
     const px = (this.t[best] - g.tStart) / this.o.window * g.W;
     const tw = this.tip.offsetWidth;
@@ -340,14 +461,14 @@ class LineChart {
     let max = this.o.max;
     if (!max) {
       let m = 0;
-      for (const y of this.ys) for (const v of y) if (v > m) m = v;
+      this.ys.forEach((y, k) => { if (!this.off.has(k)) for (const v of y) if (v > m) m = v; });
       max = niceMax(Math.max(m * 1.15, this.o.min || 1));
     }
     const win = this.o.window;
     const X = t => (t - tStart) / win * W;
     const Y = v => padT + ch * (1 - Math.min(Math.max(v, 0), max) / max);
-    c.strokeStyle = COL['--line']; c.lineWidth = 1; c.setLineDash([2, 4]);
-    c.font = COL.font; c.fillStyle = COL['--dim'];
+    c.strokeStyle = rgba(COL['--color-border'], .55); c.lineWidth = 1; c.setLineDash([2, 4]);
+    c.font = COL.font; c.fillStyle = COL['--color-text-muted'];
     for (let i = 0; i <= 3; i++) {
       const y = Math.round(padT + ch * i / 4) + .5;
       c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke();
@@ -360,6 +481,7 @@ class LineChart {
     }
     if (!this.t.length) return;
     this.o.series.forEach((se, k) => {
+      if (this.off.has(k)) return;
       const col = COL[se.c] || se.c;
       const ys = this.ys[k] || [];
       const segs = [];
@@ -395,15 +517,35 @@ class LineChart {
     });
     if (this.hover >= 0 && this.hover < this.t.length) {
       const x = Math.round(X(this.t[this.hover])) + .5;
-      c.strokeStyle = COL['--mute']; c.globalAlpha = .5; c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + ch); c.stroke(); c.globalAlpha = 1;
+      c.strokeStyle = COL['--color-text-muted']; c.globalAlpha = .5; c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + ch); c.stroke(); c.globalAlpha = 1;
       this.o.series.forEach((se, k) => {
+        if (this.off.has(k)) return;
         c.beginPath(); c.arc(x, Y((this.ys[k] || [])[this.hover] || 0), 3.5, 0, 7);
-        c.fillStyle = COL[se.c] || se.c; c.fill(); c.strokeStyle = COL['--panel']; c.lineWidth = 2; c.stroke();
+        c.fillStyle = COL[se.c] || se.c; c.fill(); c.strokeStyle = COL['--color-surface']; c.lineWidth = 2; c.stroke();
       });
     }
   }
 }
 
+// clickable chart legend: each series toggles on/off; vals are the live readouts next to the labels
+function legend(chart, el, vals = []) {
+  if (!el || !chart) return;
+  if (!el.dataset.bound) {
+    el.dataset.bound = 1;
+    el.setAttribute('role', 'group');
+    el.setAttribute('aria-label', 'Series');
+    el.onclick = e => {
+      const b = e.target.closest('[data-k]'); if (!b) return;
+      const k = +b.dataset.k;
+      if (chart.off.has(k)) chart.off.delete(k); else if (chart.off.size < chart.o.series.length - 1) chart.off.add(k);
+      b.setAttribute('aria-pressed', !chart.off.has(k));
+      chart.draw();
+    };
+  }
+  const btns = $$('button', el);
+  if (btns.length === chart.o.series.length && btns.every((b, k) => !!$('b', b) === (vals[k] !== undefined))) { btns.forEach((b, k) => { const v = $('b', b); if (v && v.textContent !== String(vals[k])) v.textContent = vals[k]; }); return; }
+  el.innerHTML = chart.o.series.map((se, k) => `<button type="button" data-k="${k}" aria-pressed="${!chart.off.has(k)}"><i style="background:${COL[se.c] || se.c}"></i>${esc(se.label)}${vals[k] !== undefined ? ` <b>${esc(vals[k])}</b>` : ''}</button>`).join('');
+}
 const winLabel = ms => ms >= 864e5 ? Math.round(ms / 864e5) + 'd' : ms >= 36e5 ? Math.round(ms / 36e5) + 'h' : Math.round(ms / 6e4) + 'm';
 const dayTime = ms => new Date(ms).toLocaleString([], { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 // time-based moving average (handles gaps): mean of every point within `win` ms before each point
@@ -419,7 +561,7 @@ function rolling(t, v, win) {
 }
 const T_COL = { t: 0, cpu: 1, cpuMax: 2, mem: 3, memMax: 4, temp: 5, tempMax: 6, load: 7, rx: 8, tx: 9, dr: 10, dw: 11 };
 
-function spark(cv, vals, colVar = '--acc', max = 0) {
+function spark(cv, vals, colVar = '--chart-1', max = 0) {
   if (!cv) return;
   const W = cv.clientWidth, H = cv.clientHeight;
   if (!W) return;
@@ -439,27 +581,6 @@ function spark(cv, vals, colVar = '--acc', max = 0) {
   c.lineTo(W, H); c.fillStyle = g; c.fill();
   c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
   c.strokeStyle = col; c.lineWidth = 1.5; c.stroke();
-}
-
-// radial gauge (270° arc)
-const G_R = 42, G_C = 2 * Math.PI * G_R, G_ARC = G_C * .75;
-function gaugeSVG(id) {
-  return `<div class="gauge" id="${id}"><svg viewBox="0 0 100 100">
-    <defs><linearGradient id="${id}-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--acc)"/><stop offset="1" stop-color="var(--acc-2)"/></linearGradient></defs>
-    <circle class="trk" cx="50" cy="50" r="${G_R}" stroke-dasharray="${G_ARC} ${G_C}"/>
-    <circle class="val" cx="50" cy="50" r="${G_R}" stroke="url(#${id}-g)" stroke-dasharray="${G_ARC} ${G_C}" stroke-dashoffset="${G_ARC}"/>
-  </svg><div class="ctr"><div><b>—</b><span></span></div></div></div>`;
-}
-function setGauge(id, frac, text, sub, level) {
-  const g = document.getElementById(id);
-  if (!g) return;
-  const v = $('.val', g);
-  v.setAttribute('stroke-dashoffset', (G_ARC * (1 - clamp(frac, 0, 1))).toFixed(1));
-  v.setAttribute('stroke', level ? `var(--${level})` : `url(#${id}-g)`);
-  if (!document.body.classList.contains('lite')) v.style.filter = `drop-shadow(0 0 6px ${rgba(level ? COL['--' + level] : COL['--acc'], .45)})`;
-  const b = $('.ctr b', g);
-  if (b.dataset.v !== text) { b.dataset.v = text; b.innerHTML = text; }
-  $('.ctr span', g).textContent = sub;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -503,10 +624,7 @@ function onSample(s) {
   pushHist([s.t, s.cpu, +mp.toFixed(1), s.temp, s.rx, s.tx, s.dr, s.dw]);
   (s.net || []).forEach(n => pushMap(S.net, n.n, n.rx + n.tx));
   setConn(true);
-  const mini = (id, p, txt) => { const el = document.getElementById(id); if (el) { el.firstChild.style.width = clamp(p) + '%'; el.className = 'bar thin ' + lvl(p); el.nextElementSibling.textContent = txt; } };
-  mini('m-cpu', s.cpu, Math.round(s.cpu) + '%');
-  mini('m-mem', mp, Math.round(mp) + '%');
-  if (s.temp) mini('m-tmp', s.temp / 85 * 100, Math.round(s.temp) + '°');
+  topHealth(s, mp);
   // the living eye: pupil dilates with CPU load and the iris pulses on every sample
   const eye = $('#eye');
   if (eye && !document.body.classList.contains('lite')) {
@@ -516,7 +634,19 @@ function onSample(s) {
   page && page.sample && page.sample(s);
 }
 
+// compact health readout in the top bar (hidden on Overview, which shows the full KPIs)
+function topHealth(s, mp) {
+  const el = $('#top-health');
+  if (!el || el.hidden) return;
+  const al = (S.slow && S.slow.alerts) || [];
+  const lv = al.some(a => a.level === 'crit') ? 'crit' : al.length ? 'warn' : 'ok';
+  const word = { ok: 'Healthy', warn: 'Warning', crit: 'Critical' }[lv];
+  el.innerHTML = `<span class="dot ${lv}"></span><span>${word}</span><span>CPU <b>${Math.round(s.cpu)}%</b></span><span>Mem <b>${Math.round(mp)}%</b></span>${s.temp ? `<span><b>${Math.round(s.temp)}°</b></span>` : ''}`;
+  el.setAttribute('aria-label', `${word}: CPU ${Math.round(s.cpu)}%, memory ${Math.round(mp)}%${s.temp ? `, ${Math.round(s.temp)}°C` : ''}. Open overview.`);
+}
+
 function onSlow(sl) {
+  trackActivity(sl);
   S.slow = sl;
   const al = sl.alerts || [];
   const crit = al.some(a => a.level === 'crit');
@@ -551,101 +681,98 @@ const PAGES = [
   { id: 'processes', t: 'Processes', i: 'cpu', k: 'p' },
   { id: 'network', t: 'Network', i: 'wifi', k: 'n' },
   { id: 'storage', t: 'Storage', i: 'disk', k: 'f' },
-  { id: 'tailnet', t: 'Tailscale', i: 'mesh', k: 'm' },
   { id: 'docker', t: 'Docker', i: 'box', sec: 'Manage', k: 'd', cnt: 'n-docker' },
   { id: 'services', linux: 1, t: 'Services', i: 'layers', k: 's', cnt: 'n-services' },
   { id: 'nginx', linux: 1, t: 'Nginx', i: 'server', k: 'w' },
   { id: 'startup', linux: 1, t: 'Startup', i: 'rocket', k: 'b' },
-  { id: 'ports', t: 'Ports', i: 'plug', k: 'x' },
-  { id: 'logs', linux: 1, t: 'Logs', i: 'list', sec: 'Tools', k: 'l' },
-  { id: 'terminal', t: 'Terminal', i: 'term', k: 't' },
+  { id: 'ports', t: 'Ports', i: 'plug', sec: 'Secure', k: 'x' },
   { id: 'security', linux: 1, t: 'Security', i: 'shield', k: 'y' },
   { id: 'report', t: 'Report', i: 'report', k: 'r' },
-  { id: 'settings', t: 'Settings', i: 'gear', k: 'c' },
+  { id: 'logs', linux: 1, t: 'Logs', i: 'list', sec: 'Tools', k: 'l' },
+  { id: 'terminal', t: 'Terminal', i: 'term', k: 't' },
+  { id: 'tailnet', t: 'Tailscale', i: 'mesh', k: 'm' },
+  { id: 'settings', t: 'Settings', i: 'gear', k: 'c', foot: 1 },
 ];
 const P = {};
 let page = null, pageId = null;
 
-const eyeSVG = (id = '') => `<div class="eye" ${id ? `id="${id}"` : ''}><svg viewBox="0 0 32 32">
-  <defs><linearGradient id="eyeG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--acc)"/><stop offset=".6" stop-color="var(--acc-2)"/><stop offset="1" stop-color="var(--acc-3)"/></linearGradient></defs>
+const eyeSVG = (id = '') => `<div class="eye" ${id ? `id="${id}"` : ''} aria-hidden="true"><svg viewBox="0 0 32 32">
   <circle class="glow" cx="16" cy="16" r="7"/>
   <g class="lids"><path class="lid" d="M2 16C6 8.5 10.5 5 16 5s10 3.5 14 11c-4 7.5-8.5 11-14 11S6 23.5 2 16z"/>
   <circle class="iris" cx="16" cy="16" r="6"/><circle class="pupil" cx="16" cy="16" r="2.6"/></g></svg></div>`;
 
 function renderShell() {
   let navHTML = '';
-  for (const p of PAGES) {
-    if (p.sec) navHTML += `<div class="nav-sec">${p.sec}</div>`;
-    navHTML += `<a href="#/${p.id}" data-p="${p.id}" data-t="${p.t}">${ic(p.i)}<span>${p.t}</span>${p.cnt ? `<span class="cnt" id="${p.cnt}"></span>` : ''}</a>`;
+  const link = p => `<a href="#/${p.id}" data-p="${p.id}" data-t="${p.t}">${ic(p.i)}<span>${p.t}</span>${p.cnt ? `<span class="cnt" id="${p.cnt}"></span>` : ''}</a>`;
+  for (const p of PAGES.filter(x => !x.foot)) {
+    if (p.sec) navHTML += `<div class="nav-sec" aria-hidden="true">${p.sec}</div>`;
+    navHTML += link(p);
   }
+  const collapsed = store.get('collapsed', false);
   $('#root').innerHTML = `
-  <div class="app${store.get('collapsed', false) ? ' collapsed' : ''}">
-    <aside class="side" id="side">
+  <div class="app${collapsed ? ' collapsed' : ''}">
+    <aside class="side" id="side" aria-label="Sidebar">
       <div class="brand">${eyeSVG('eye')}<div><b>iseall</b><small id="b-host">connecting…</small></div></div>
-      <nav class="nav">${navHTML}</nav>
+      <nav class="nav" aria-label="Pages">${navHTML}</nav>
       <div class="side-foot">
-        <div class="mini-stat"><span>CPU</span><div class="bar thin" id="m-cpu"><i></i></div><span>—</span></div>
-        <div class="mini-stat"><span>MEM</span><div class="bar thin" id="m-mem"><i></i></div><span>—</span></div>
-        <div class="mini-stat"><span>TEMP</span><div class="bar thin" id="m-tmp"><i></i></div><span>—</span></div>
-        <button class="side-toggle" id="side-toggle" title="Collapse sidebar  [">${ic('chev')}<span>Collapse</span></button>
+        ${PAGES.filter(x => x.foot).map(link).join('')}
       </div>
     </aside>
-    <main class="main">
+    <div class="main">
       <header class="top">
-        <button class="ib burger" id="burger">${ic('menu')}</button>
+        <button class="ib" id="burger" aria-controls="side" aria-label="Toggle sidebar" data-tip="Toggle sidebar  [">${ic('menu')}</button>
         <h1 id="title"></h1>
-        <button class="search-trigger" id="cmdk">${ic('search')}<span class="lbl">Search or run a command…</span><kbd>Ctrl K</kbd></button>
-        <div class="live" id="live"></div>
-        <div class="bell"><button class="ib" id="bell" title="Alerts">${ic('bell')}</button><span class="n" id="bell-n"></span></div>
-        <button class="ib" id="theme" title="Toggle theme">${ic('sun')}</button>
+        <a class="top-health" id="top-health" href="#/overview" aria-label="Machine health"></a>
+        <button class="search-trigger" id="cmdk" aria-label="Search or run a command">${ic('search')}<span class="lbl">Search or jump to…</span><kbd>Ctrl K</kbd></button>
+        <div class="live" id="live" role="status"></div>
+        <div class="bell"><button class="ib" id="bell" aria-label="Alerts" aria-haspopup="dialog" aria-expanded="false">${ic('bell')}</button><span class="n" id="bell-n" aria-hidden="true"></span></div>
+        <button class="ib" id="umenu" aria-label="More options">${ic('more')}</button>
       </header>
-      <div class="content" id="content"></div>
-    </main>
+      <main class="content" id="content"></main>
+    </div>
   </div>`;
   $('#cmdk').onclick = openPalette;
-  $('#theme').onclick = toggleTheme;
   $('#bell').onclick = e => { e.stopPropagation(); toggleBell(); };
-  $('#burger').onclick = e => { e.stopPropagation(); $('#side').classList.toggle('open'); };
-  $('#side').addEventListener('click', e => { if (e.target.closest('a')) $('#side').classList.remove('open'); });
-  $('#side-toggle').onclick = toggleSide;
-  // labels for the icon rail
-  const nav = $('#side .nav');
-  nav.addEventListener('mouseover', e => {
-    const a = e.target.closest('a[data-t]');
-    if (!a || !$('.app.collapsed') || innerWidth <= 960) return hideSideTip();
-    const r = a.getBoundingClientRect();
-    let tip = $('#side-tip');
-    if (!tip) { tip = document.createElement('div'); tip.id = 'side-tip'; tip.className = 'side-tip'; document.body.appendChild(tip); }
-    const cnt = a.querySelector('.cnt');
-    tip.textContent = a.dataset.t + (cnt && cnt.textContent ? ` · ${cnt.textContent}` : '');
-    tip.style.left = (r.right + 10) + 'px';
-    tip.style.top = (r.top + r.height / 2) + 'px';
-  });
-  nav.addEventListener('mouseleave', hideSideTip);
-  updateThemeIcon();
+  $('#umenu').onclick = e => { e.stopPropagation(); userMenu(e.currentTarget); };
+  // one control: collapses the rail on desktop, opens the overlay below 1024px
+  $('#burger').onclick = e => {
+    e.stopPropagation();
+    if (innerWidth >= 1024) return toggleSide();
+    const o = $('#side').classList.toggle('open'); e.currentTarget.setAttribute('aria-expanded', o);
+    if (o) { const a = $('#side .nav a.on') || $('#side .nav a'); a && a.focus(); }
+  };
+  $('#burger').setAttribute('aria-expanded', innerWidth >= 1024 ? !collapsed : false);
+  $('#side').addEventListener('click', e => { if (e.target.closest('a')) closeSide(); });
   setConn(false);
 }
+function closeSide() { const s = $('#side'); if (s && s.classList.contains('open')) { s.classList.remove('open'); const b = $('#burger'); b && b.setAttribute('aria-expanded', 'false'); } }
+function userMenu(anchor) {
+  showMenu(anchor, [
+    { label: 'Keyboard shortcuts', icon: 'keyboard', kbd: '?', fn: showKeys },
+    { label: 'Lite mode (no motion)', checked: !!store.get('lite', false), fn: () => { store.set('lite', !store.get('lite', false)); applyLite(); } },
+    { label: 'Settings', icon: 'gear', kbd: 'g c', fn: () => navigate('settings') },
+    '-',
+    { label: 'Sign out', icon: 'logout', fn: logout },
+  ]);
+}
 
-function hideSideTip() { const t = $('#side-tip'); if (t) t.remove(); }
 function toggleSide() {
   const app = $('.app');
   if (!app) return;
   const on = app.classList.toggle('collapsed');
   store.set('collapsed', on);
-  hideSideTip();
-  const b = $('#side-toggle');
-  if (b) b.title = (on ? 'Expand' : 'Collapse') + ' sidebar  [';
+  hideTip();
+  const b = $('#burger');
+  if (b) b.setAttribute('aria-expanded', !on);
   // charts redraw via ResizeObserver; the terminal listens for window resize
-  setTimeout(() => dispatchEvent(new Event('resize')), 280);
+  setTimeout(() => dispatchEvent(new Event('resize')), 220);
 }
 
 function renderShellInfo() {
   if (!S.info) return;
   const h = $('#b-host');
   if (h) h.textContent = S.info.hostname;
-  document.title = `${S.info.hostname} · iseall`;
-  const c = $('#title .crumb');
-  if (c) c.textContent = '· ' + S.info.hostname;
+  setDocTitle();
   // systemd / journald / nginx / apt pages have nothing to show on a Mac
   if (S.info.platform === 'darwin') {
     PAGES.filter(p => p.linux).forEach(p => { const a = $(`.nav a[data-p="${p.id}"]`); if (a) a.style.display = 'none'; });
@@ -656,6 +783,10 @@ function renderShellInfo() {
     });
   }
 }
+function setDocTitle() {
+  const meta = PAGES.find(p => p.id === pageId);
+  document.title = [meta && meta.t, S.info && S.info.hostname, 'iseall'].filter(Boolean).join(' · ');
+}
 
 function parseHash() {
   const h = location.hash.replace(/^#\/?/, '');
@@ -665,6 +796,13 @@ function parseHash() {
 function navigate(id, q = '') {
   const h = '#/' + id + (q ? '?' + q : '');
   if (location.hash === h) route(); else location.hash = h;
+}
+// keep filter state in the URL (shareable views) without re-routing
+function setQuery(obj) {
+  const { id, q } = parseHash();
+  for (const [k, v] of Object.entries(obj)) { if (v === '' || v == null || v === false) q.delete(k); else q.set(k, v); }
+  const qs = q.toString();
+  history.replaceState(null, '', '#/' + id + (qs ? '?' + qs : ''));
 }
 
 let pollGen = 0, pollTimer = 0;
@@ -684,16 +822,19 @@ function route() {
   const { id, q } = parseHash();
   while (overlays.length) overlays[overlays.length - 1].close();
   closeMenu();
-  hideSideTip();
+  closePop();
+  hideTip();
   if (page && page.unmount) page.unmount();
   stopPoll();
   charts.forEach(c => c.destroy());
   pageId = id;
   const meta = PAGES.find(p => p.id === id);
-  $$('.nav a').forEach(a => a.classList.toggle('on', a.dataset.p === id));
-  $('#title').innerHTML = `${esc(meta.t)}<span class="crumb">${S.info ? '· ' + esc(S.info.hostname) : ''}</span>`;
-  scrollTo(0, 0);
-  $('#content').innerHTML = '<div class="page" id="pg"></div>';
+  $$('#side a[data-p]').forEach(a => { const on = a.dataset.p === id; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  $('#title').textContent = meta.t;
+  setDocTitle();
+  $('#top-health').hidden = id === 'overview';
+  $('#content').scrollTop = 0;
+  $('#content').innerHTML = `<div class="page" id="pg" data-page="${id}"></div>`;
   page = P[id];
   page.mount($('#pg'), q);
   if (page.poll) startPoll(() => page.poll(), page.every || 3000);
@@ -703,183 +844,282 @@ function route() {
 //  page: overview
 // ═══════════════════════════════════════════════════════════════════════════
 
+// session activity feed: state changes seen on the live stream while this tab is open
+const ACT = [];
+function logAct(level, msg, nav = '') {
+  ACT.unshift({ t: Date.now(), level, msg, nav });
+  if (ACT.length > 60) ACT.pop();
+  if (pageId === 'overview' && page && page.renderAct) page.renderAct();
+}
+let lastSlow = null;
+function trackActivity(sl) {
+  const p = lastSlow;
+  lastSlow = sl;
+  if (!p) return;
+  const pk = new Map((p.alerts || []).map(a => [a.key, a])), nk = new Map((sl.alerts || []).map(a => [a.key, a]));
+  nk.forEach((a, k) => { if (!pk.has(k)) logAct(a.level, a.msg, a.nav); });
+  pk.forEach((a, k) => { if (!nk.has(k)) logAct('ok', 'Cleared: ' + a.msg, a.nav); });
+  const pf = new Set(p.failed || []), nf = new Set(sl.failed || []);
+  nf.forEach(u => { if (!pf.has(u)) logAct('crit', `${u} failed`, 'services'); });
+  pf.forEach(u => { if (!nf.has(u)) logAct('ok', `${u} recovered`, 'services'); });
+  if (p.docker && sl.docker && p.docker.running !== sl.docker.running) {
+    const d = sl.docker.running - p.docker.running;
+    logAct(d > 0 ? 'ok' : 'warn', `${plural(Math.abs(d), 'container')} ${d > 0 ? 'started' : 'stopped'} · ${sl.docker.running}/${sl.docker.total} running`, 'docker');
+  }
+}
+
+const O_WIDGETS = [['charts', 'CPU, memory & network charts'], ['system', 'Cores, disk I/O & filesystems'], ['activity', 'Activity'], ['apps', 'Web apps']];
+const O_RANGES = { live: '5 min', '1h': '1 hour', '24h': '24 hours' };
+
 P.overview = {
   mount(el) {
     this.el = el;
+    this.hidden = new Set(store.get('o.hide', []));
+    this.range = store.get('o.range', 'live');
+    if (!O_RANGES[this.range]) this.range = 'live';
+    this.sys = store.get('o.sys', 'cores');
+    const tile = (id, label, go) => `<button class="stat" id="k-${id}" data-go="${go}"><span class="stat-l">${label}</span><span class="stat-v">—</span><span class="stat-s"></span>${['cpu', 'mem', 'tmp'].includes(id) ? '<canvas class="spark" aria-hidden="true"></canvas>' : ''}</button>`;
+    const has = w => !this.hidden.has(w);
     el.innerHTML = `
-    <div class="hero">
-      <div class="card host hl">
-        <h2 id="o-host">—</h2>
-        <div class="model" id="o-model"></div>
-        <div class="row wrap" style="margin-top:12px;gap:8px 14px">
-          <span class="label">UPTIME</span><span class="uptime" id="o-up">—</span>
-          <span class="label">BOOTED</span><span class="mono mute" id="o-boot">—</span>
-        </div>
-        <div class="facts" id="o-facts"></div>
-      </div>
-      <div class="card">
-        <div class="card-h"><h3>${ic('activity')} Health</h3><div class="r" id="o-hb"></div></div>
-        <div class="pills">
-          <div class="pill" data-go="docker"><div class="label">${ic('box')} Containers</div><b id="o-p-docker">—</b></div>
-          <div class="pill" data-go="services"><div class="label">${ic('layers')} Failed units</div><b id="o-p-failed">—</b></div>
-          <div class="pill" data-go="processes"><div class="label">${ic('cpu')} Tasks</div><b id="o-p-procs">—</b></div>
-          <div class="pill" data-go="processes"><div class="label">${ic('zap')} Load (1m)</div><b id="o-p-load">—</b></div>
-        </div>
-        <div id="o-alerts" style="margin-top:12px"></div>
-        <div id="o-apps"></div>
+    <div class="ph">
+      <button class="hostbtn" id="o-host" data-pop-open aria-haspopup="dialog"><b>—</b>${ic('info')}</button>
+      <span class="mute trunc" id="o-sub"></span>
+      <span id="o-hb"></span>
+      <div class="r">
+        <div class="seg" id="o-range" aria-label="Chart range">${Object.entries(O_RANGES).map(([k, l]) => `<button data-r="${k}" class="${k === this.range ? 'on' : ''}">${k === 'live' ? 'Live' : k}</button>`).join('')}</div>
+        <button class="btn sm ghost" id="o-cust" aria-label="Customize dashboard">${ic('sliders')}<span class="hide-sm">Customize</span></button>
       </div>
     </div>
-    <div class="grid g4">
-      <div class="card gauge-card" data-go="processes">${gaugeSVG('g-cpu')}<div class="gauge-meta" id="gm-cpu"></div></div>
-      <div class="card gauge-card" data-go="processes">${gaugeSVG('g-mem')}<div class="gauge-meta" id="gm-mem"></div></div>
-      <div class="card gauge-card">${gaugeSVG('g-tmp')}<div class="gauge-meta" id="gm-tmp"></div></div>
-      <div class="card gauge-card" data-go="storage">${gaugeSVG('g-dsk')}<div class="gauge-meta" id="gm-dsk"><div class="skel"></div><div class="skel"></div></div></div>
-    </div>
-    <div class="grid g2 mt">
-      <div class="card"><div class="card-h"><h3>${ic('activity')} CPU &amp; memory</h3><div class="r legend" id="l-cm"></div></div><div id="c-cm"></div></div>
-      <div class="card"><div class="card-h"><h3>${ic('wifi')} Network</h3><div class="r legend" id="l-net"></div></div><div id="c-net"></div></div>
-    </div>
-    <div class="grid g3 mt">
-      <div class="card"><div class="card-h"><h3>${ic('cpu')} Cores</h3><div class="r mute num" id="o-freq"></div></div><div class="cores" id="o-cores"></div>
-        <div class="row" style="margin-top:16px;gap:18px" id="o-load"></div></div>
-      <div class="card"><div class="card-h"><h3>${ic('disk')} Disk I/O</h3><div class="r legend" id="l-io"></div></div><div id="c-io" class="chart sm"></div></div>
-      <div class="card"><div class="card-h"><h3>${ic('disk')} Filesystems</h3><div class="r"><button class="btn sm ghost" data-go="storage">Details</button></div></div><div class="col" id="o-mounts"><div class="skel"></div><div class="skel"></div></div></div>
-    </div>
-    <div class="card flush mt"><div class="card-h"><h3>${ic('trend')} Rolling averages</h3><div class="r"><span class="mute" style="font-size:12px" id="o-avg-n"></span><button class="btn sm ghost" data-go="trends">Trends ${ic('ext')}</button></div></div><div id="o-avg"><div style="padding:0 18px 16px"><div class="skel"></div><div class="skel"></div></div></div></div>`;
-    el.onclick = e => { const a = e.target.closest('[data-nav]'); if (a) return navigate(a.dataset.nav); const g = e.target.closest('[data-go]'); if (g) navigate(g.dataset.go); };
-    const rateAxis = { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v) };
-    this.cm = new LineChart($('#c-cm', el), { series: [{ c: '--acc', label: 'CPU' }, { c: '--acc-2', label: 'Memory' }] });
-    this.net = new LineChart($('#c-net', el), { ...rateAxis, series: [{ c: '--acc', label: 'Down' }, { c: '--acc-3', label: 'Up' }] });
-    this.io = new LineChart($('#c-io', el), { ...rateAxis, series: [{ c: '--info', label: 'Read' }, { c: '--acc-3', label: 'Write' }] });
+    <div class="dash" id="o-dash">
+      <div class="kpis">
+        ${tile('cpu', 'CPU', 'processes')}${tile('mem', 'Memory', 'processes')}${tile('tmp', 'Temperature', 'trends')}
+        ${tile('dsk', 'Disk /', 'storage')}${tile('load', 'Load (1m)', 'trends')}${tile('svc', 'Failed units', 'services?f=failed')}
+      </div>
+      ${has('charts') ? `<div class="dash-row r2">
+        <div class="card w-chart"><div class="card-h"><h3>${ic('activity')} CPU &amp; memory</h3><div class="r legend" id="l-cm"></div></div><div id="c-cm" class="chart fill"></div></div>
+        <div class="card w-chart"><div class="card-h"><h3>${ic('wifi')} Network</h3><div class="r legend" id="l-net"></div></div><div id="c-net" class="chart fill"></div></div>
+      </div>` : ''}
+      ${['system', 'activity', 'apps'].some(has) ? `<div class="dash-row r3">
+        ${has('system') ? `<div class="card flex w-sys" style="--w:1.5">
+          <div class="card-h"><div class="tabs" id="o-sys" aria-label="System detail">${[['cores', 'Cores'], ['io', 'Disk I/O'], ['fs', 'Filesystems']].map(([k, l]) => `<button data-s="${k}" class="${k === this.sys ? 'on' : ''}" aria-controls="o-sys-b">${l}</button>`).join('')}</div><div class="r mute num" id="o-sys-r"></div></div>
+          <div class="card-b" id="o-sys-b" role="tabpanel">
+            <div data-v="cores"><div class="cores" id="o-cores"></div><div class="row" style="margin-top:var(--space-3);gap:var(--space-4)" id="o-load"></div></div>
+            <div data-v="io" class="w-chart" style="height:100%"><div class="legend" id="l-io" style="justify-content:flex-start"></div><div id="c-io" class="chart fill"></div></div>
+            <div data-v="fs" class="col" id="o-mounts" style="gap:var(--space-3)"><div class="skel"></div><div class="skel"></div></div>
+          </div></div>` : ''}
+        ${has('activity') ? `<div class="card flex w-act"><div class="card-h"><h3>${ic('list')} Activity</h3><div class="r label">this session</div></div><div class="card-b activity" id="o-act" aria-live="polite"></div></div>` : ''}
+        ${has('apps') ? `<div class="card flex w-apps"><div class="card-h"><h3>${ic('globe')} Web apps</h3><div class="r"><a class="btn sm ghost" href="#/ports?t=listen&f=web">All</a></div></div><div class="card-b applist" id="o-apps"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div></div>` : ''}
+      </div>` : ''}
+    </div>`;
+    el.onclick = e => {
+      const a = e.target.closest('[data-nav]'); if (a) return navigate(a.dataset.nav);
+      const g = e.target.closest('[data-go]'); if (g) { const [id, q] = g.dataset.go.split('?'); navigate(id, q || ''); }
+    };
+    $('#o-host', el).onclick = e => this.hostPop(e.currentTarget);
+    $('#o-cust', el).onclick = e => { e.stopPropagation(); this.customize(e.currentTarget); };
+    $('#o-range', el).onclick = e => { const b = e.target.closest('[data-r]'); if (!b) return; this.range = b.dataset.r; store.set('o.range', this.range); $$('#o-range button').forEach(x => x.classList.toggle('on', x === b)); this.makeCharts(); this.loadRange(); };
+    const sys = $('#o-sys', el);
+    if (sys) sys.onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; this.sys = b.dataset.s; store.set('o.sys', this.sys); this.syncSys(); };
+    this.makeCharts();
+    this.syncSys();
     this.init();
     if (S.s) this.sample(S.s);
     if (S.slow) this.slow(S.slow);
+    this.renderAct();
     this.upT = setInterval(() => this.tickUp(), 1000);
     this.apps();
     this.avgs();
-    this.avgT = setInterval(() => this.avgs(), 60000);
+    this.avgT = setInterval(() => { this.avgs(); this.loadRange(); }, 60000);
   },
-  unmount() { clearInterval(this.upT); clearInterval(this.avgT); },
+  unmount() { clearInterval(this.upT); clearInterval(this.avgT); closePop(); },
+  syncSys() {
+    $$('#o-sys button').forEach(b => b.classList.toggle('on', b.dataset.s === this.sys));
+    $$('#o-sys-b > [data-v]').forEach(v => v.classList.toggle('hide', v.dataset.v !== this.sys));
+    const b = $('#o-sys-b'); if (b) b.setAttribute('aria-label', { cores: 'Cores', io: 'Disk I/O', fs: 'Filesystems' }[this.sys]);
+    if (this.io) this.io.draw();
+  },
+  makeCharts() {
+    [this.cm, this.net, this.io].forEach(c => c && c.destroy());
+    const live = this.range === 'live';
+    const win = { live: 300e3, '1h': 36e5, '24h': 864e5 }[this.range];
+    const base = live ? {} : { window: win, gap: win / 40, fmtT: win > 36e5 ? dayTime : clock };
+    const rateAxis = { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v) };
+    this.cm = $('#c-cm') && new LineChart($('#c-cm'), { ...base, series: [{ c: '--chart-1', label: 'CPU' }, { c: '--chart-2', label: 'Memory', alpha: .12 }] });
+    this.net = $('#c-net') && new LineChart($('#c-net'), { ...base, ...rateAxis, series: [{ c: '--chart-1', label: 'Down' }, { c: '--chart-2', label: 'Up', alpha: .12 }] });
+    this.io = $('#c-io') && new LineChart($('#c-io'), { ...rateAxis, series: [{ c: '--chart-1', label: 'Read' }, { c: '--chart-2', label: 'Write', alpha: .12 }] });
+    this.rangeRows = null;
+    if (live) this.redrawCharts();
+  },
+  async loadRange() {
+    if (this.range === 'live' || pageId !== 'overview') return;
+    const r = this.range;
+    const d = await api('/api/trends?range=' + r).catch(() => null);
+    if (!d || pageId !== 'overview' || this.range !== r) return;
+    const R = d.rows, col = k => R.map(x => x[T_COL[k]]), t = col('t');
+    this.rangeRows = true;
+    if (this.cm) this.cm.set(t, [col('cpu'), col('mem')]);
+    if (this.net) this.net.set(t, [col('rx'), col('tx')]);
+    const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
+    legend(this.cm, $('#l-cm'), [avg(col('cpu')).toFixed(0) + '% avg', avg(col('mem')).toFixed(0) + '% avg']);
+    legend(this.net, $('#l-net'), [fmtRate(avg(col('rx'))) + ' avg', fmtRate(avg(col('tx'))) + ' avg']);
+    if (!R.length && $('#c-cm')) toast('No history for this range yet. It builds up while iseall runs.', 'info');
+  },
   async avgs() {
     const d = await api('/api/trends?summary=1').catch(() => null);
-    const el = $('#o-avg');
-    if (!d || !el || pageId !== 'overview') return;
-    el.innerHTML = avgTable(d, (S.info && S.info.cores) || 1);
-    const c = d['30d'].coverage;
-    $('#o-avg-n').textContent = c < .98 ? `history builds up over time · ${Math.round(c * 100)}% of 30 days recorded` : '';
+    if (!d || pageId !== 'overview') return;
+    this.avg = d['1h'] && d['1h'].coverage ? d['1h'] : null;
+    if (S.s) this.sample(S.s);
   },
   // quick-launch for every web UI discovered on this box
   async apps(retry = 2) {
-    const p = (retry === 2 && S.cache.ports) || await api('/api/ports').catch(() => null);
+    const el = $('#o-apps');
+    if (!el) return;
+    let p = retry === 2 && S.cache.ports;
+    if (!p) p = await api('/api/ports').catch(e => { el.innerHTML = `<div class="empty">${ic('alert')}<b>Couldn't list ports</b>${esc(e.message)}<button class="btn sm" data-retry>Retry</button></div>`; $('[data-retry]', el).onclick = () => { el.innerHTML = '<div class="skel"></div><div class="skel"></div>'; this.apps(); }; return null; });
     if (!p || pageId !== 'overview') return;
     S.cache.ports = p;
     const web = p.listen.filter(l => l.web && l.scope !== 'local' && l.web.status < 400 && l.proc !== 'iseall');
-    const el = $('#o-apps');
-    if (!el) return;
     // HTTP probes run in the background on the server; give them a moment on a cold start
-    if (!web.length) { if (retry) setTimeout(() => this.apps(retry - 1), 2500); return; }
-    el.innerHTML = `<div class="label" style="margin:14px 0 8px;letter-spacing:.08em;text-transform:uppercase;font-weight:650">Web apps on this machine</div><div class="chips">` +
-      web.slice(0, 12).map(l => `<a class="chip" href="${l.web.scheme}://${esc(location.hostname)}:${l.port}/" target="_blank" rel="noopener" title="${esc(l.ctr || l.proc || '')}">${ic('globe')}${esc(l.web.title || l.ctr || l.proc || 'port')}<span class="dim">:${l.port}</span></a>`).join('') + '</div>';
+    if (!web.length && retry) { setTimeout(() => this.apps(retry - 1), 2500); return; }
+    el.innerHTML = web.slice(0, 20).map(l => `<a href="${l.web.scheme}://${esc(location.hostname)}:${l.port}/" target="_blank" rel="noopener" data-tip="${esc((l.ctr || l.proc || '') + ' · opens in a new tab')}">${ic('globe')}<span>${esc(l.web.title || l.ctr || l.proc || 'port')}</span><span class="dim">:${l.port}</span></a>`).join('')
+      || `<div class="empty">${ic('globe')}<b>No web apps found</b>Nothing reachable answers HTTP on this machine.<a class="btn sm" href="#/ports">Open Ports</a></div>`;
+  },
+  renderAct() {
+    const el = $('#o-act');
+    if (!el) return;
+    const items = ACT.length ? ACT : [];
+    const boot = S.info ? [{ t: S.info.bootTime * 1000, level: 'info', msg: 'Machine booted', nav: 'startup' }] : [];
+    const all = items.concat(boot);
+    const icn = { ok: 'okc', warn: 'alert', crit: 'alert', info: 'info' };
+    const cls = { ok: 'ok-t', warn: 'warn-t', crit: 'crit-t', info: 'mute' };
+    el.innerHTML = all.map(a => `<div class="li">${ic(icn[a.level] || 'info', cls[a.level])}<span class="grow">${a.nav ? `<a href="#/${esc(a.nav)}">${esc(a.msg)}</a>` : esc(a.msg)}</span><time datetime="${new Date(a.t).toISOString()}">${Date.now() - a.t > 864e5 ? new Date(a.t).toLocaleDateString() : clock(a.t).slice(0, 5)}</time></div>`).join('')
+      + (items.length ? '' : `<p class="label" style="margin:var(--space-2) 0 0">Alerts, failures and container changes appear here as they happen.</p>`);
+  },
+  hostPop(anchor) {
+    const i = S.info;
+    if (!i) return;
+    popover(anchor, `<div class="card-h"><h3>${esc(i.hostname)}</h3></div><dl class="kvs">
+      ${i.model ? `<dt>Model</dt><dd>${esc(i.model)}</dd>` : ''}
+      ${i.os ? `<dt>OS</dt><dd>${esc(i.os)}</dd>` : ''}
+      <dt>Kernel</dt><dd class="mono">${esc(i.kernel)}</dd>
+      <dt>CPU</dt><dd>${esc(i.cpuModel || '—')} · ${esc(i.arch)} · ${i.cores} cores</dd>
+      <dt>Booted</dt><dd>${new Date(i.bootTime * 1000).toLocaleString()}</dd>
+      <dt>Uptime</dt><dd>${fmtDur(Date.now() / 1000 - i.bootTime)}</dd>
+      ${(i.ips || []).length ? `<dt>Addresses</dt><dd class="chips">${i.ips.map(ip => `<span class="chip">${esc(ip)}</span>`).join('')}</dd>` : ''}
+    </dl>`, 'About this machine');
+  },
+  customize(anchor) {
+    showMenu(anchor, [{ head: 'Show on dashboard' }, ...O_WIDGETS.map(([k, l]) => ({
+      label: l, checked: !this.hidden.has(k),
+      fn: () => { if (this.hidden.has(k)) this.hidden.delete(k); else this.hidden.add(k); store.set('o.hide', [...this.hidden]); route(); },
+    }))]);
   },
   init() {
     const i = S.info;
     if (!i || !$('#o-host')) return;
-    $('#o-host').textContent = i.hostname;
-    $('#o-model').textContent = i.model || i.cpuModel || '';
-    $('#o-boot').textContent = new Date(i.bootTime * 1000).toLocaleString();
-    $('#o-facts').innerHTML = [
-      i.os && `<span class="chip">${esc(i.os)}</span>`,
-      `<span class="chip">kernel ${esc(i.kernel)}</span>`,
-      `<span class="chip">${esc(i.arch)} · ${i.cores} cores</span>`,
-      i.cpuModel && `<span class="chip">${esc(i.cpuModel)}</span>`,
-      ...(i.ips || []).map(ip => `<span class="chip">${ic('globe')}${esc(ip)}</span>`),
-    ].filter(Boolean).join('');
-    this.redrawCharts();
+    $('#o-host b').textContent = i.hostname;
+    $('#o-host').setAttribute('aria-label', `${i.hostname}: machine details`);
     this.tickUp();
+    this.redrawCharts();
+    this.renderAct();
   },
-  tickUp() { const el = $('#o-up'); if (el && S.info) el.textContent = fmtDur(Date.now() / 1000 - S.info.bootTime); },
+  tickUp() {
+    const el = $('#o-sub');
+    if (el && S.info) el.textContent = [S.info.model || S.info.cpuModel, 'up ' + fmtDur(Date.now() / 1000 - S.info.bootTime)].filter(Boolean).join(' · ');
+  },
   redrawCharts() {
-    this.cm.set(H.t, [H.cpu, H.mem]);
-    this.net.set(H.t, [H.rx, H.tx]);
-    this.io.set(H.t, [H.dr, H.dw]);
+    if (this.range === 'live') {
+      this.cm && this.cm.set(H.t, [H.cpu, H.mem]);
+      this.net && this.net.set(H.t, [H.rx, H.tx]);
+    }
+    this.io && this.io.set(H.t, [H.dr, H.dw]);
+  },
+  // KPI tile: value, a delta against the 1h rolling average, and the 5-minute sparkline
+  kpi(id, value, sub, level, tip, sparkVals, sparkMax) {
+    const t = $('#k-' + id);
+    if (!t) return;
+    t.classList.remove('ok', 'warn', 'crit');
+    if (level) t.classList.add(level);
+    const v = $('.stat-v', t), s = $('.stat-s', t);
+    if (v.innerHTML !== value) v.innerHTML = value;
+    if (s.innerHTML !== sub) s.innerHTML = sub;
+    if (tip) t.dataset.tip = tip;
+    t.setAttribute('aria-label', `${$('.stat-l', t).textContent}: ${v.textContent}. ${s.textContent}`);
+    if (sparkVals) spark($('canvas', t), sparkVals, level === 'crit' ? '--color-danger' : level === 'warn' ? '--color-warning' : '--chart-1', sparkMax);
+  },
+  delta(now, avg, unit, digits = 0, min = 1) {
+    if (avg == null || !isFinite(avg)) return '';
+    const d = now - avg;
+    if (Math.abs(d) < min) return `<span class="delta">≈ 1h avg</span>`;
+    return `<span class="delta ${d > 0 ? 'up-bad' : 'down-good'}" data-tip="Compared with the last hour's average of ${avg.toFixed(digits)}${unit}">${d > 0 ? '▲' : '▼'} ${Math.abs(d).toFixed(digits)}${unit} vs 1h</span>`;
   },
   sample(s) {
-    if (!$('#g-cpu')) return;
+    if (!$('#k-cpu')) return;
     const mp = s.memT ? s.memU / s.memT * 100 : 0;
-    setGauge('g-cpu', s.cpu / 100, `${Math.round(s.cpu)}<small>%</small>`, 'CPU', lvl(s.cpu, 75, 90));
-    $('#gm-cpu').innerHTML = `
-      <div class="kv"><span>Busy</span><span>${s.cpu.toFixed(1)}%</span></div>
-      <div class="kv"><span>I/O wait</span><span class="${s.iow > 10 ? 'warn-t' : ''}">${s.iow.toFixed(1)}%</span></div>
-      <div class="kv"><span>Clock</span><span>${s.freq ? (s.freq >= 1000 ? (s.freq / 1000).toFixed(2) + ' GHz' : s.freq + ' MHz') : '—'}</span></div>
-      <div class="kv"><span>Running</span><span>${s.run} / ${s.procs}</span></div>`;
-    setGauge('g-mem', mp / 100, `${Math.round(mp)}<small>%</small>`, 'Memory', lvl(mp, 80, 92));
-    $('#gm-mem').innerHTML = `
-      <div class="kv"><span>Used</span><span>${fmtB(s.memU)}</span></div>
-      <div class="kv"><span>Cache</span><span>${fmtB(s.memC)}</span></div>
-      <div class="kv"><span>Total</span><span>${fmtB(s.memT)}</span></div>
-      <div class="kv"><span>Swap</span><span class="${s.swapT && s.swapU / s.swapT > .5 ? 'warn-t' : ''}">${s.swapT ? fmtB(s.swapU) + ' / ' + fmtB(s.swapT) : 'off'}</span></div>`;
-    if (s.temp) setGauge('g-tmp', s.temp / 90, `${Math.round(s.temp)}<small>°C</small>`, 'Temp', lvl(s.temp, 70, 80));
-    else setGauge('g-tmp', 0, '—', 'Temp', '');
-    $('#gm-tmp').innerHTML = this.thermal(s);
+    const a = this.avg;
+    const nc = (S.info && S.info.cores) || (s.cores || []).length || 1;
+    this.kpi('cpu', `${Math.round(s.cpu)}<small>%</small>`, (this.delta(s.cpu, a && a.cpu.avg, ' pts') || `<span>${s.run} running · iowait ${s.iow.toFixed(1)}%</span>`), lvl(s.cpu, 75, 90),
+      `Busy ${s.cpu.toFixed(1)}% · I/O wait ${s.iow.toFixed(1)}% · clock ${s.freq ? (s.freq >= 1000 ? (s.freq / 1000).toFixed(2) + ' GHz' : s.freq + ' MHz') : '—'} · ${s.run} running / ${s.procs} tasks`, H.cpu.slice(-120), 100);
+    this.kpi('mem', `${Math.round(mp)}<small>%</small>`, (this.delta(mp, a && a.mem.avg, ' pts') || `<span>${fmtB(s.memU)} of ${fmtB(s.memT)}</span>`), lvl(mp, 80, 92),
+      `Used ${fmtB(s.memU)} · cache ${fmtB(s.memC)} · total ${fmtB(s.memT)} · swap ${s.swapT ? fmtB(s.swapU) + ' / ' + fmtB(s.swapT) : 'off'}`, H.mem.slice(-120), 100);
+    if (s.temp) this.kpi('tmp', `${Math.round(s.temp)}<small>°C</small>`, this.delta(s.temp, a && a.temp.avg, '°') + this.thermal(s), lvl(s.temp, 70, 80),
+      `Sensor ${s.temp.toFixed(1)} °C · 5-minute peak ${H.temp.length ? Math.max(...H.temp).toFixed(1) : '—'} °C`, H.temp.slice(-120), 0);
+    else this.kpi('tmp', '—', '<span>no sensor</span>' + this.thermal(s), '', 'This machine exposes no temperature sensor');
+    this.kpi('load', `${s.load[0].toFixed(2)}<small>/ ${nc}</small>`, (this.delta(s.load[0], a && a.load.avg, '', 2, .1) || `<span>5m ${s.load[1].toFixed(2)} · 15m ${s.load[2].toFixed(2)}</span>`), lvl(s.load[0] / nc * 100, 80, 100),
+      `Load average 1m ${s.load[0].toFixed(2)} · 5m ${s.load[1].toFixed(2)} · 15m ${s.load[2].toFixed(2)} on ${nc} cores`);
     this.redrawCharts();
-    const lg = (id, items) => { $(id).innerHTML = items.map(([c, l, v]) => `<span><i style="background:${COL[c]}"></i>${l} <b>${v}</b></span>`).join(''); };
-    lg('#l-cm', [['--acc', 'CPU', s.cpu.toFixed(0) + '%'], ['--acc-2', 'Mem', mp.toFixed(0) + '%']]);
-    lg('#l-net', [['--acc', '↓', fmtRate(s.rx)], ['--acc-3', '↑', fmtRate(s.tx)]]);
-    lg('#l-io', [['--info', 'R', fmtRate(s.dr)], ['--acc-3', 'W', fmtRate(s.dw)]]);
+    if (this.range === 'live') {
+      legend(this.cm, $('#l-cm'), [s.cpu.toFixed(0) + '%', mp.toFixed(0) + '%']);
+      legend(this.net, $('#l-net'), ['↓ ' + fmtRate(s.rx), '↑ ' + fmtRate(s.tx)]);
+    }
+    legend(this.io, $('#l-io'), [fmtRate(s.dr), fmtRate(s.dw)]);
     const cores = s.cores || [];
     const ce = $('#o-cores');
-    if (ce.children.length !== cores.length) ce.innerHTML = cores.map((_, k) => `<div class="core"><i></i><span>#${k}</span><b>0%</b></div>`).join('');
-    cores.forEach((v, k) => {
-      const c = ce.children[k];
-      c.firstChild.style.height = clamp(v) + '%';
-      c.lastChild.textContent = Math.round(v) + '%';
-      c.classList.toggle('hot', v >= 85);
-    });
-    $('#o-freq').textContent = s.freq ? `${s.freq} MHz` : '';
-    const nc = (S.info && S.info.cores) || cores.length || 1;
-    $('#o-load').innerHTML = ['1m', '5m', '15m'].map((l, k) => `<div class="grow"><div class="label" style="display:flex;justify-content:space-between;margin-bottom:5px"><span>Load ${l}</span><b class="num" style="color:var(--text)">${s.load[k].toFixed(2)}</b></div>${bar(s.load[k] / nc * 100, lvl(s.load[k] / nc * 100, 80, 100), 'thin')}</div>`).join('');
-    $('#o-p-procs').textContent = s.procs;
-    $('#o-p-load').innerHTML = `${s.load[0].toFixed(2)} <small>/ ${nc}</small>`;
+    if (ce) {
+      if (ce.children.length !== cores.length) ce.innerHTML = cores.map((_, k) => `<div class="core"><i></i><span>#${k}</span><b>0%</b></div>`).join('') || '<p class="label">Per-core usage isn\'t available on this platform.</p>';
+      cores.forEach((v, k) => {
+        const c = ce.children[k];
+        c.firstChild.style.width = clamp(v) + '%';
+        c.lastChild.textContent = Math.round(v) + '%';
+        c.classList.toggle('hot', v >= 85);
+      });
+      $('#o-load').innerHTML = ['1m', '5m', '15m'].map((l, k) => `<div class="grow"><div class="label" style="display:flex;justify-content:space-between;margin-bottom:var(--space-1)"><span>Load ${l}</span><b class="num" style="color:var(--color-text)">${s.load[k].toFixed(2)}</b></div>${bar(s.load[k] / nc * 100, lvl(s.load[k] / nc * 100, 80, 100), 'thin')}</div>`).join('');
+    }
+    const r = $('#o-sys-r');
+    if (r) r.textContent = this.sys === 'cores' && s.freq ? `${s.freq} MHz` : this.sys === 'io' ? `R ${fmtRate(s.dr)} · W ${fmtRate(s.dw)}` : '';
   },
   thermal(s) {
     const t = s.thr;
-    let flags = '';
-    if (t >= 0 && S.info && S.info.isPi) {
-      const f = [[0x1, 'Under-voltage'], [0x2, 'Freq capped'], [0x4, 'Throttled'], [0x8, 'Soft temp limit']];
-      const now = f.filter(([b]) => t & b).map(([, n]) => `<span class="badge crit">${n}</span>`);
-      const past = f.filter(([b]) => (t & (b << 16)) && !(t & b)).map(([, n]) => `<span class="badge warn">${n} earlier</span>`);
-      flags = now.concat(past).join('') || `<span class="badge ok">${ic('check')}Power &amp; thermals OK</span>`;
-    }
-    return `
-      <div class="kv"><span>Sensor</span><span>${s.temp ? s.temp.toFixed(1) + ' °C' : 'n/a'}</span></div>
-      <div class="kv"><span>Peak (5m)</span><span>${H.temp.length ? Math.max(...H.temp).toFixed(1) + ' °C' : '—'}</span></div>
-      ${flags ? `<div class="flags">${flags}</div>` : '<div class="kv"><span>Throttling</span><span class="mute">n/a</span></div>'}`;
+    if (!(t >= 0 && S.info && S.info.isPi)) return '';
+    const f = [[0x1, 'Under-voltage'], [0x2, 'Freq capped'], [0x4, 'Throttled'], [0x8, 'Soft temp limit']];
+    const now = f.filter(([b]) => t & b).map(([, n]) => `<span class="badge crit">${n}</span>`);
+    const past = f.filter(([b]) => (t & (b << 16)) && !(t & b)).map(([, n]) => `<span class="badge warn">${n} earlier</span>`);
+    return now.concat(past).join('') || `<span class="badge ok">power OK</span>`;
   },
   slow(sl) {
-    if (!$('#g-dsk')) return;
+    if (!$('#k-dsk')) return;
     const ms = sl.mounts || [];
     const root = ms.find(m => m.path === '/') || ms[0];
     if (root && root.total) {
       const p = root.used / root.total * 100;
-      setGauge('g-dsk', p / 100, `${Math.round(p)}<small>%</small>`, 'Disk /', lvl(p, 80, 90));
-      $('#gm-dsk').innerHTML = `
-        <div class="kv"><span>Used</span><span>${fmtB(root.used)}</span></div>
-        <div class="kv"><span>Free</span><span>${fmtB(root.free)}</span></div>
-        <div class="kv"><span>Size</span><span>${fmtB(root.total)}</span></div>
-        <div class="kv"><span>Device</span><span class="mono">${esc(root.dev.replace('/dev/', ''))}</span></div>`;
+      this.kpi('dsk', `${Math.round(p)}<small>%</small>`, `<span>${fmtB(root.free)} free of ${fmtB(root.total)}</span>`, lvl(p, 80, 90), `${root.path} on ${root.dev} · used ${fmtB(root.used)} · free ${fmtB(root.free)}`);
     }
-    $('#o-mounts').innerHTML = ms.slice(0, 6).map(m => {
+    const mt = $('#o-mounts');
+    if (mt) mt.innerHTML = ms.slice(0, 8).map(m => {
       const p = m.total ? m.used / m.total * 100 : 0;
-      return `<div><div class="row" style="justify-content:space-between;font-size:12.5px;margin-bottom:5px"><span class="mono trunc">${esc(m.path)}</span><span class="mute num" style="white-space:nowrap">${m.err ? '<span class="crit-t">not responding</span>' : `${fmtB(m.used)} / ${fmtB(m.total)}`}</span></div>${bar(p, lvl(p, 80, 90))}</div>`;
-    }).join('') || '<div class="mute">No filesystems found</div>';
-    const d = sl.docker;
-    $('#o-p-docker').innerHTML = d ? `${d.running}<small> / ${d.total}</small>` : '<small>n/a</small>';
-    const f = (sl.failed || []).length;
-    $('#o-p-failed').innerHTML = f ? `<span class="crit-t">${f}</span>` : '<span class="ok-t">0</span>';
+      return `<div><div class="row" style="justify-content:space-between;font-size:var(--text-xs);margin-bottom:var(--space-1)"><span class="mono trunc">${esc(m.path)}</span><span class="mute num" style="white-space:nowrap">${m.err ? '<span class="crit-t">not responding</span>' : `${p.toFixed(0)}% · ${fmtB(m.used)} / ${fmtB(m.total)}`}</span></div>${bar(p, lvl(p, 80, 90))}</div>`;
+    }).join('') || `<div class="empty">${ic('disk')}<b>No filesystems found</b></div>`;
+    const d = sl.docker, f = (sl.failed || []).length;
+    // the 6th tile shows whichever applies: failed units on systemd hosts, containers otherwise
+    if (S.info && S.info.platform === 'darwin' && d) {
+      const t = $('#k-svc'); t.dataset.go = 'docker'; $('.stat-l', t).textContent = 'Containers';
+      this.kpi('svc', `${d.running}<small>/ ${d.total}</small>`, d.bad.length ? `<span class="badge crit">${d.bad.length} unhealthy</span>` : '<span>running</span>', d.bad.length ? 'crit' : '');
+    } else {
+      this.kpi('svc', String(f), f ? `<span class="badge crit">needs attention</span>` : d ? `<span>${d.running}/${d.total} containers up</span>` : '<span>all units healthy</span>', f ? 'crit' : 'ok', f ? (sl.failed || []).join(', ') : 'No failed systemd units');
+    }
     const al = sl.alerts || [];
-    $('#o-hb').innerHTML = al.length ? `<span class="badge ${al.some(a => a.level === 'crit') ? 'crit' : 'warn'}">${plural(al.length, 'issue')}</span>` : `<span class="badge ok">${ic('check')}All systems nominal</span>`;
-    $('#o-alerts').innerHTML = al.slice(0, 4).map(a => `<div class="alert-li ${a.level}" data-nav="${esc(a.nav || 'overview')}">${ic(a.level === 'crit' ? 'alert' : 'info')}<span class="grow">${esc(a.msg)}</span>${ic('ext', 'dim')}</div>`).join('') +
-      (al.length > 4 ? `<div class="mute" style="font-size:12px">+${al.length - 4} more under the bell</div>` : '');
+    $('#o-hb').innerHTML = al.length ? `<button class="badge ${al.some(a => a.level === 'crit') ? 'crit' : 'warn'}" style="cursor:pointer" data-bell>${plural(al.length, 'issue')}</button>` : `<span class="badge ok">all systems nominal</span>`;
+    const hb = $('[data-bell]', this.el); if (hb) hb.onclick = e => { e.stopPropagation(); toggleBell(); };
   },
 };
 
@@ -947,12 +1187,12 @@ P.trends = {
     ] });
     const rate = { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v) };
     this.charts = {
-      cpu: new LineChart($('#tc-cpu'), avgPair('--acc', '--acc-2')),
-      mem: new LineChart($('#tc-mem'), avgPair('--acc-2', '--acc-3')),
-      temp: new LineChart($('#tc-temp'), avgPair('--warn', '--crit', { max: 0, min: 40, fmt: v => v.toFixed(1) + ' °C', fmtAxis: v => Math.round(v) + '°' })),
-      load: new LineChart($('#tc-load'), avgPair('--info', '--acc', { max: 0, min: 1, fmt: v => v.toFixed(2), fmtAxis: v => v.toFixed(1) })),
-      net: new LineChart($('#tc-net'), { ...base, ...rate, series: [{ c: '--acc', label: 'Down (rolling)', alpha: .18 }, { c: '--acc-3', label: 'Up (rolling)', alpha: .12 }] }),
-      io: new LineChart($('#tc-io'), { ...base, ...rate, series: [{ c: '--info', label: 'Read (rolling)', alpha: .18 }, { c: '--acc-3', label: 'Write (rolling)', alpha: .12 }] }),
+      cpu: new LineChart($('#tc-cpu'), avgPair('--chart-1', '--chart-2')),
+      mem: new LineChart($('#tc-mem'), avgPair('--chart-2', '--chart-2')),
+      temp: new LineChart($('#tc-temp'), avgPair('--color-warning', '--color-danger', { max: 0, min: 40, fmt: v => v.toFixed(1) + ' °C', fmtAxis: v => Math.round(v) + '°' })),
+      load: new LineChart($('#tc-load'), avgPair('--chart-1', '--chart-1', { max: 0, min: 1, fmt: v => v.toFixed(2), fmtAxis: v => v.toFixed(1) })),
+      net: new LineChart($('#tc-net'), { ...base, ...rate, series: [{ c: '--chart-1', label: 'Down (rolling)', alpha: .18 }, { c: '--chart-2', label: 'Up (rolling)', alpha: .12 }] }),
+      io: new LineChart($('#tc-io'), { ...base, ...rate, series: [{ c: '--chart-1', label: 'Read (rolling)', alpha: .18 }, { c: '--chart-2', label: 'Write (rolling)', alpha: .12 }] }),
     };
   },
   async poll() {
@@ -976,12 +1216,12 @@ P.trends = {
     this.charts.net.set(t, [roll('rx'), roll('tx')]);
     this.charts.io.set(t, [roll('dr'), roll('dw')]);
     const lg = (id, items) => { $('#tl-' + id).innerHTML = items.map(([c, l, v]) => `<span><i style="background:${COL[c]}"></i>${l} <b>${v}</b></span>`).join(''); };
-    lg('cpu', [['--acc-2', 'avg', s.cpu.avg.toFixed(1) + '%'], ['--acc', 'peak', s.cpu.peak.toFixed(0) + '%']]);
-    lg('mem', [['--acc-3', 'avg', s.mem.avg.toFixed(1) + '%'], ['--acc-2', 'peak', s.mem.peak.toFixed(0) + '%']]);
-    lg('temp', [['--crit', 'avg', s.temp.avg.toFixed(1) + '°'], ['--warn', 'peak', s.temp.peak.toFixed(1) + '°']]);
-    lg('load', [['--acc', 'avg', s.load.avg.toFixed(2)], ['--info', 'peak', s.load.peak.toFixed(2)]]);
-    lg('net', [['--acc', '↓', fmtB(s.rx)], ['--acc-3', '↑', fmtB(s.tx)]]);
-    lg('io', [['--info', 'R', fmtB(s.dr)], ['--acc-3', 'W', fmtB(s.dw)]]);
+    lg('cpu', [['--chart-2', 'avg', s.cpu.avg.toFixed(1) + '%'], ['--chart-1', 'peak', s.cpu.peak.toFixed(0) + '%']]);
+    lg('mem', [['--chart-2', 'avg', s.mem.avg.toFixed(1) + '%'], ['--chart-2', 'peak', s.mem.peak.toFixed(0) + '%']]);
+    lg('temp', [['--color-danger', 'avg', s.temp.avg.toFixed(1) + '°'], ['--color-warning', 'peak', s.temp.peak.toFixed(1) + '°']]);
+    lg('load', [['--chart-1', 'avg', s.load.avg.toFixed(2)], ['--chart-1', 'peak', s.load.peak.toFixed(2)]]);
+    lg('net', [['--chart-1', '↓', fmtB(s.rx)], ['--chart-2', '↑', fmtB(s.tx)]]);
+    lg('io', [['--chart-1', 'R', fmtB(s.dr)], ['--chart-2', 'W', fmtB(s.dw)]]);
 
     $('#tr-cov').innerHTML = !R.length ? '' : s.coverage < .98
       ? `${ic('info')} ${Math.round(s.coverage * 100)}% of this window recorded — averages fill in as iseall keeps running`
@@ -1300,8 +1540,8 @@ P.docker = {
           </div>
           <div class="mute" style="font-size:12px">${esc(c.status)}</div>
           ${on ? `<div class="stats">
-            <div><div class="label"><span>CPU</span><b class="num" style="color:var(--text)">${c.cpu.toFixed(1)}%</b></div><canvas class="spark" data-spark="${esc(c.id)}"></canvas></div>
-            <div><div class="label"><span>Memory</span><b class="num" style="color:var(--text)">${fmtB(c.mem)}</b></div>${bar(mp, lvl(mp, 75, 90))}<div class="label" style="margin-top:5px">${c.memLimit ? 'of ' + fmtB(c.memLimit) + ' limit' : 'no limit'}</div></div>
+            <div><div class="label"><span>CPU</span><b class="num" style="color:var(--color-text)">${c.cpu.toFixed(1)}%</b></div><canvas class="spark" data-spark="${esc(c.id)}"></canvas></div>
+            <div><div class="label"><span>Memory</span><b class="num" style="color:var(--color-text)">${fmtB(c.mem)}</b></div>${bar(mp, lvl(mp, 75, 90))}<div class="label" style="margin-top:5px">${c.memLimit ? 'of ' + fmtB(c.memLimit) + ' limit' : 'no limit'}</div></div>
           </div>` : ''}
           ${ports ? `<div class="chips">${ports}</div>` : ''}
           <div class="foot">
@@ -1317,7 +1557,7 @@ P.docker = {
       html += '</div></div>';
     }
     body.innerHTML = html;
-    $$('canvas[data-spark]', body).forEach(cv => spark(cv, ctrHist[cv.dataset.spark], '--acc'));
+    $$('canvas[data-spark]', body).forEach(cv => spark(cv, ctrHist[cv.dataset.spark], '--chart-1'));
   },
   async click(e) {
     const st = e.target.closest('[data-stack]');
@@ -1655,7 +1895,7 @@ P.startup = {
         <div class="grid g3">${apps.map(a => {
           const on = a.active === 'active';
           const n = esc(a.name);
-          return `<div class="card app-card" style="background:var(--raise)">
+          return `<div class="card app-card" style="background:var(--color-surface-raised)">
             <div class="row"><span class="dot ${a.active === 'failed' ? 'crit' : on ? 'ok pulse' : ''}"></span><b class="grow trunc">${n}</b>
               <label class="switch" title="Start at boot"><input type="checkbox" data-app-en="iseall-${n}.service" ${a.enabled === 'enabled' ? 'checked' : ''}><i></i></label></div>
             <div class="cmd" title="${esc(a.command)}">${esc(a.command)}</div>
@@ -1878,19 +2118,19 @@ P.network = {
         <div class="card"><div class="card-h"><h3>${ic('globe')} Routing</h3></div><dl class="kvs" id="nw-r"><dt>…</dt><dd></dd></dl></div>
       </div>
       <div class="grid g3 mt" id="nw-if"></div>`;
-    this.ch = new LineChart($('#nw-c', el), { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v), series: [{ c: '--acc', label: 'Down' }, { c: '--acc-3', label: 'Up' }] });
+    this.ch = new LineChart($('#nw-c', el), { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v), series: [{ c: '--chart-1', label: 'Down' }, { c: '--chart-2', label: 'Up' }] });
     this.ch.set(H.t, [H.rx, H.tx]);
   },
   async poll() { const d = await api('/api/network'); if (pageId !== 'network') return; this.d = d; this.render(); },
   sample(s) {
     this.ch.set(H.t, [H.rx, H.tx]);
-    $('#nw-l').innerHTML = `<span><i style="background:${COL['--acc']}"></i>↓ <b>${fmtRate(s.rx)}</b></span><span><i style="background:${COL['--acc-3']}"></i>↑ <b>${fmtRate(s.tx)}</b></span>`;
+    $('#nw-l').innerHTML = `<span><i style="background:${COL['--chart-1']}"></i>↓ <b>${fmtRate(s.rx)}</b></span><span><i style="background:${COL['--chart-2']}"></i>↑ <b>${fmtRate(s.tx)}</b></span>`;
     (s.net || []).forEach(n => {
       const card = document.querySelector(`[data-if="${CSS.escape(n.n)}"]`);
       if (!card) return;
       $('[data-rx]', card).textContent = fmtRate(n.rx);
       $('[data-tx]', card).textContent = fmtRate(n.tx);
-      spark($('canvas', card), S.net[n.n], '--acc');
+      spark($('canvas', card), S.net[n.n], '--chart-1');
     });
   },
   render() {
@@ -1900,7 +2140,7 @@ P.network = {
     $('#nw-if').innerHTML = d.ifaces.map(i => {
       const up = i.state === 'up' || i.state === 'unknown';
       const w = i.wifi;
-      const bars = w ? [1, 2, 3, 4].map(k => `<i style="display:inline-block;width:4px;margin-right:2px;border-radius:1px;height:${k * 4}px;background:${w.quality >= k * 25 - 10 ? 'var(--acc)' : 'var(--line-2)'}"></i>`).join('') : '';
+      const bars = w ? [1, 2, 3, 4].map(k => `<i style="display:inline-block;width:4px;margin-right:2px;border-radius:1px;height:${k * 4}px;background:${w.quality >= k * 25 - 10 ? 'var(--color-accent)' : 'var(--color-border)'}"></i>`).join('') : '';
       return `<div class="card" data-if="${esc(i.name)}">
         <div class="row"><span class="dot ${up ? 'ok' : ''}"></span><b style="font-size:15px">${esc(i.name)}</b>
           ${i.virtual ? '<span class="badge mute">virtual</span>' : ''}${w ? `<span class="badge info" title="${w.level} dBm">${esc(w.ssid || 'Wi-Fi')}</span>` : ''}
@@ -2002,7 +2242,7 @@ P.nginx = {
     const lastHour = st.perMin.reduce((a, b) => a + b, 0);
     const err5 = total ? st.status[5] / total * 100 : 0;
     const en = d.sites.filter(s => s.enabled).length;
-    $('#ng-test').innerHTML = d.test.ok ? '' : `<div class="card" style="border-color:var(--crit);margin-bottom:16px"><div class="card-h"><h3 class="crit-t">${ic('alert')} Config test failing</h3><div class="r"><button class="btn sm" data-c="test">${ic('restart')}Re-test</button></div></div>
+    $('#ng-test').innerHTML = d.test.ok ? '' : `<div class="card" style="border-color:var(--color-danger);margin-bottom:16px"><div class="card-h"><h3 class="crit-t">${ic('alert')} Config test failing</h3><div class="r"><button class="btn sm" data-c="test">${ic('restart')}Re-test</button></div></div>
       <pre class="out">${esc(d.test.out)}</pre><div class="mute" style="font-size:12.5px;margin-top:8px">Nginx keeps serving its last good config, but reloads and restarts are blocked until this is fixed.</div></div>`;
     const state = on ? ['ok-t', 'Running'] : sv.ActiveState === 'failed' ? ['crit-t', 'Failed'] : ['warn-t', 'Stopped'];
     const stSub = on ? `${since ? 'up ' + fmtDur((Date.now() - since) / 1000) + ' · ' : ''}${plural(d.workers, 'worker')}` : d.unit ? (sv.UnitFileState === 'enabled' ? 'starts at boot' : 'not started at boot') : 'no systemd unit';
@@ -2061,7 +2301,7 @@ P.nginx = {
     }
     const span = st.to - st.from;
     const cls = [['2xx', 2, ''], ['3xx', 3, ''], ['4xx', 4, 'warn'], ['5xx', 5, 'crit']];
-    const top = rows => rows.length ? rows.map(r => `<div class="kv" style="margin-bottom:5px"><span class="mono" title="${esc(r.k)}" style="color:var(--text);overflow:hidden;text-overflow:ellipsis">${esc(r.k)}</span><span class="num">${r.n.toLocaleString()}</span></div>`).join('') : '<div class="mute">—</div>';
+    const top = rows => rows.length ? rows.map(r => `<div class="kv" style="margin-bottom:5px"><span class="mono" title="${esc(r.k)}" style="color:var(--color-text);overflow:hidden;text-overflow:ellipsis">${esc(r.k)}</span><span class="num">${r.n.toLocaleString()}</span></div>`).join('') : '<div class="mute">—</div>';
     body.innerHTML = `
       <div class="card" style="margin-bottom:16px"><div class="card-h"><h3>${ic('activity')} Requests per minute · last hour</h3><div class="r mute num" style="font-size:12px">peak ${Math.max(...st.perMin)}/min</div></div>
         <canvas class="spark" id="ng-spark" style="height:90px"></canvas></div>
@@ -2073,7 +2313,7 @@ P.nginx = {
         <div class="card"><div class="card-h"><h3>Top clients</h3></div>${top(st.ips)}</div>
       </div>
       ${st.lastErr.length ? `<div class="card" style="margin-top:16px"><div class="card-h"><h3 class="crit-t">${ic('alert')} Recent errors</h3><div class="r"><button class="btn sm" data-a="errlog">${ic('list')}Error log</button></div></div><pre class="out">${esc(st.lastErr.join('\n'))}</pre></div>` : ''}`;
-    requestAnimationFrame(() => spark($('#ng-spark'), st.perMin, '--acc'));
+    requestAnimationFrame(() => spark($('#ng-spark'), st.perMin, '--chart-1'));
   },
   renderLogs(body) {
     this.stopLog && this.stopLog();
@@ -2242,7 +2482,7 @@ async function ngxEdit(path, after = () => { }) {
       <span class="mute grow" data-st style="font-size:12.5px;text-align:right">Changes are tested with <span class="mono">nginx -t</span> and undone if they fail · <kbd>Ctrl S</kbd></span>
     </div>
     <textarea class="in mono" data-ta spellcheck="false" style="width:100%;height:calc(100vh - 210px);font-size:12.5px;line-height:1.55;white-space:pre;tab-size:4;resize:none"></textarea>
-    <pre class="out hide" data-err style="margin-top:10px;border-color:var(--crit)"></pre>`;
+    <pre class="out hide" data-err style="margin-top:10px;border-color:var(--color-danger)"></pre>`;
   const ta = $('[data-ta]', o.body), st = $('[data-st]', o.body), errEl = $('[data-err]', o.body);
   ta.value = f.content;
   ngxTabKeys(ta);
@@ -2379,7 +2619,7 @@ P.tailnet = {
     }).join('')}</div>
     <div class="mute" style="font-size:12px;margin-top:14px">${ic('info')} Opening another iseall needs the device you're browsing from to be on the tailnet too. Each dashboard has its own password.</div>`
       : `<div class="card empty">${ic('mesh')}<b>No devices match</b></div>`;
-    $$('canvas[data-pspark]').forEach(cv => { const x = devs.find(v => v.ip === cv.dataset.pspark); if (x && x.pulse) spark(cv, x.pulse.spark, '--acc', 100); });
+    $$('canvas[data-pspark]').forEach(cv => { const x = devs.find(v => v.ip === cv.dataset.pspark); if (x && x.pulse) spark(cv, x.pulse.spark, '--chart-1', 100); });
   },
 };
 
@@ -2397,13 +2637,13 @@ P.storage = {
         <div class="card"><div class="card-h"><h3>${ic('activity')} Disk I/O</h3><div class="r legend" id="st-l"></div></div><div id="st-c"></div></div>
         <div class="card flush"><div class="card-h"><h3>${ic('disk')} Devices</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Device</th><th>Model</th><th class="r">Size</th><th>Type</th><th class="r">Read</th><th class="r">Write</th></tr></thead><tbody id="st-d"></tbody></table></div></div>
       </div>`;
-    this.ch = new LineChart($('#st-c', el), { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v), series: [{ c: '--info', label: 'Read' }, { c: '--acc-3', label: 'Write' }] });
+    this.ch = new LineChart($('#st-c', el), { max: 0, min: 1024, fmt: fmtRate, fmtAxis: v => fmtB(v), series: [{ c: '--chart-1', label: 'Read' }, { c: '--chart-2', label: 'Write' }] });
     this.ch.set(H.t, [H.dr, H.dw]);
   },
   async poll() { const d = await api('/api/storage'); if (pageId !== 'storage') return; this.d = d; this.render(); },
   sample(s) {
     this.ch.set(H.t, [H.dr, H.dw]);
-    $('#st-l').innerHTML = `<span><i style="background:${COL['--info']}"></i>R <b>${fmtRate(s.dr)}</b></span><span><i style="background:${COL['--acc-3']}"></i>W <b>${fmtRate(s.dw)}</b></span>`;
+    $('#st-l').innerHTML = `<span><i style="background:${COL['--chart-1']}"></i>R <b>${fmtRate(s.dr)}</b></span><span><i style="background:${COL['--chart-2']}"></i>W <b>${fmtRate(s.dw)}</b></span>`;
     (s.disk || []).forEach(dk => { const r = document.querySelector(`[data-dev="${CSS.escape(dk.n)}"]`); if (r) { r.children[4].textContent = fmtRate(dk.rx); r.children[5].textContent = fmtRate(dk.tx); } });
   },
   render() {
@@ -2513,11 +2753,11 @@ function loadXterm() {
   return T.loaded;
 }
 function termTheme() {
-  return document.documentElement.dataset.theme === 'light'
-    ? { background: '#ffffff', foreground: '#0e1525', cursor: '#4f46e5', selectionBackground: '#c7d2fe' }
-    : { background: '#05070c', foreground: '#e7edf7', cursor: '#5eead4', cursorAccent: '#05070c', selectionBackground: 'rgba(129,140,248,.35)',
-        black: '#1b2130', red: '#fb7185', green: '#34d399', yellow: '#fbbf24', blue: '#60a5fa', magenta: '#c084fc', cyan: '#5eead4', white: '#e7edf7',
-        brightBlack: '#4f5a6e', brightRed: '#fda4af', brightGreen: '#6ee7b7', brightYellow: '#fcd34d', brightBlue: '#93c5fd', brightMagenta: '#d8b4fe', brightCyan: '#99f6e4', brightWhite: '#ffffff' };
+  const cs = getComputedStyle(document.documentElement), v = k => cs.getPropertyValue(k).trim();
+  const ansi = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+  const t = { background: v('--color-bg'), foreground: v('--color-text'), cursor: v('--color-accent'), cursorAccent: v('--color-bg'), selectionBackground: rgba(v('--color-accent'), .3) };
+  ansi.forEach(n => { t[n] = v('--ansi-' + n); t['bright' + n[0].toUpperCase() + n.slice(1)] = v('--ansi-bright-' + n); });
+  return t;
 }
 
 async function openTerminal(opt = {}) {
@@ -2526,7 +2766,7 @@ async function openTerminal(opt = {}) {
   const id = ++T.seq;
   const host = document.createElement('div');
   host.style.height = '100%';
-  const term = new window.Terminal({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'), fontSize: 13.5, lineHeight: 1.2, cursorBlink: true, theme: termTheme(), scrollback: 5000 });
+  const term = new window.Terminal({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono'), fontSize: 13.5, lineHeight: 1.2, cursorBlink: true, theme: termTheme(), scrollback: 5000 });
   const fit = new window.FitAddon.FitAddon();
   term.loadAddon(fit);
   const sess = { id, name: opt.name || `shell ${id}`, ctr: opt.ctr, term, fit, host, ws: null, alive: true };
@@ -2652,9 +2892,9 @@ P.security = {
     try { u = await act(() => api('/api/updates')); } catch { el.textContent = 'Check failed.'; return; }
     if (!u.supported) { el.textContent = 'apt is not available on this system.'; return; }
     const sec = u.packages.filter(p => p.security).length;
-    el.innerHTML = `<div class="row wrap" style="margin-bottom:10px"><span class="big" style="color:var(--text)">${u.packages.length}</span><span>upgradable</span>${sec ? `<span class="badge crit">${sec} security</span>` : ''}${u.rebootRequired ? '<span class="badge warn">reboot required</span>' : ''}</div>
+    el.innerHTML = `<div class="row wrap" style="margin-bottom:10px"><span class="big" style="color:var(--color-text)">${u.packages.length}</span><span>upgradable</span>${sec ? `<span class="badge crit">${sec} security</span>` : ''}${u.rebootRequired ? '<span class="badge warn">reboot required</span>' : ''}</div>
       <div style="font-size:12px;margin-bottom:8px">Package lists refreshed ${fmtDur(u.listsAge)} ago. Run <span class="mono">sudo apt update &amp;&amp; sudo apt upgrade</span> in the terminal to apply.</div>
-      <div style="max-height:220px;overflow:auto">${u.packages.map(p => `<div class="li" style="padding:5px 0"><span class="mono grow" style="color:var(--text)">${esc(p.name)}</span>${p.security ? '<span class="badge crit">security</span>' : ''}<span class="mono" style="font-size:11.5px">${esc(p.version || '')}</span></div>`).join('')}</div>`;
+      <div style="max-height:220px;overflow:auto">${u.packages.map(p => `<div class="li" style="padding:5px 0"><span class="mono grow" style="color:var(--color-text)">${esc(p.name)}</span>${p.security ? '<span class="badge crit">security</span>' : ''}<span class="mono" style="font-size:11.5px">${esc(p.version || '')}</span></div>`).join('')}</div>`;
   },
 };
 
@@ -3101,22 +3341,28 @@ function renderBell() {
   const p = $('#bell-pop');
   if (!p) return;
   const al = (S.slow && S.slow.alerts) || [];
-  p.innerHTML = `<div class="card-h" style="margin:0 4px 8px"><h3>Alerts</h3></div>` + (al.map(a => `<div class="alert-li ${a.level}" data-nav="${esc(a.nav || 'overview')}">${ic(a.level === 'crit' ? 'alert' : 'info')}<span class="grow">${esc(a.msg)}</span></div>`).join('') || `<div class="empty" style="padding:24px">${ic('okc')}<b>All quiet</b>No alerts right now.</div>`);
+  p.innerHTML = `<div class="card-h"><h3 id="bell-t">Alerts</h3><div class="r label">${al.length ? plural(al.length, 'active alert') : ''}</div></div>` + (al.map(a => `<button class="alert-li ${a.level}" data-nav="${esc(a.nav || 'overview')}">${ic(a.level === 'crit' ? 'alert' : 'info')}<span class="grow">${esc(a.msg)}</span><span class="badge ${a.level === 'crit' ? 'crit' : 'warn'}">${a.level === 'crit' ? 'critical' : 'warning'}</span></button>`).join('') || `<div class="empty">${ic('okc')}<b>All quiet</b>No alerts right now.</div>`);
 }
-function closeBell() { const p = $('#bell-pop'); if (p) p.remove(); bellOpen = false; }
+function closeBell() { const p = $('#bell-pop'); if (p) p.remove(); bellOpen = false; const b = $('#bell'); b && b.setAttribute('aria-expanded', 'false'); }
 function toggleBell() {
   if ($('#bell-pop')) return closeBell();
+  closeMenu(); closePop();
   const p = document.createElement('div');
   p.className = 'card pop';
   p.id = 'bell-pop';
-  $('.bell').appendChild(p);
+  p.setAttribute('role', 'dialog');
+  p.setAttribute('aria-labelledby', 'bell-t');
+  document.body.appendChild(p);
   bellOpen = true;
   renderBell();
+  placeFloat(p, $('#bell'));
+  $('#bell').setAttribute('aria-expanded', 'true');
   p.onclick = e => { e.stopPropagation(); const a = e.target.closest('[data-nav]'); if (a) { closeBell(); navigate(a.dataset.nav); } };
+  const f = $('button', p); f && f.focus();
 }
 document.addEventListener('click', e => {
-  if (bellOpen && !e.target.closest('.bell')) closeBell();
-  if (!e.target.closest('#side') && !e.target.closest('#burger')) { const s = $('#side'); s && s.classList.remove('open'); }
+  if (bellOpen && !e.target.closest('.bell') && !e.target.closest('#bell-pop')) closeBell();
+  if (!e.target.closest('#side') && !e.target.closest('#burger')) closeSide();
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3145,7 +3391,7 @@ function openPalette() {
     { g: 'Actions', t: 'New terminal session', i: 'term', fn: () => openTerminal() },
     { g: 'Actions', t: 'Show failed services', i: 'alert', fn: () => navigate('services', 'f=failed') },
     { g: 'Actions', t: 'Show exposed ports', i: 'globe', fn: () => navigate('ports') },
-    { g: 'Actions', t: 'Toggle light / dark theme', i: 'sun', fn: toggleTheme },
+    { g: 'Actions', t: 'Keyboard shortcuts', i: 'keyboard', k: '?', fn: showKeys },
     { g: 'Actions', t: 'Collapse / expand sidebar', i: 'chev', k: '[', fn: toggleSide },
     { g: 'Actions', t: 'Toggle lite mode', i: 'zap', fn: () => { store.set('lite', !store.get('lite', false)); applyLite(); } },
     { g: 'Actions', t: 'Reboot…', i: 'restart', fn: () => power('reboot') },
@@ -3197,33 +3443,90 @@ function openPalette() {
 //  theme, keyboard, login, boot
 // ═══════════════════════════════════════════════════════════════════════════
 
-function setTheme(v) { store.set('theme', v); applyTheme(); }
-function applyTheme() {
-  const v = store.get('theme', 'dark');
-  const eff = v === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : v;
-  document.documentElement.dataset.theme = eff;
-  readColors();
-  charts.forEach(c => c.draw());
-  T.sessions.forEach(s => { s.term.options.theme = termTheme(); });
-  updateThemeIcon();
-  if (page && page.render) page.render();
-}
-function toggleTheme() { setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'); }
-function updateThemeIcon() { const b = $('#theme'); if (b) b.innerHTML = ic(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun'); }
 function applyLite() { const on = !!store.get('lite', false); document.documentElement.classList.toggle('lite', on); document.body.classList.toggle('lite', on); }
+
+// ARIA for tabs and segmented controls is derived from the `.on` class every page already toggles
+function ariaSync(btn) {
+  const grp = btn.parentElement;
+  if (!grp) return;
+  if (grp.classList.contains('tabs')) { btn.setAttribute('role', 'tab'); btn.setAttribute('aria-selected', btn.classList.contains('on')); btn.tabIndex = btn.classList.contains('on') ? 0 : -1; }
+  else if (grp.classList.contains('btn-group') || grp.classList.contains('seg') || grp.classList.contains('chipbar')) btn.setAttribute('aria-pressed', btn.classList.contains('on'));
+}
+function ariaScan(root) {
+  $$('.tabs', root).forEach(t => { t.setAttribute('role', 'tablist'); $$(':scope > button', t).forEach(ariaSync); });
+  $$('.btn-group, .seg, .chipbar', root).forEach(t => { if (!t.getAttribute('role')) t.setAttribute('role', 'group'); $$(':scope > button', t).forEach(ariaSync); });
+  $$('.tbl-wrap, .logview, .pm-nodes, .scroll, .card-b', root).forEach(w => { if (w.scrollHeight > w.clientHeight + 2 || w.scrollWidth > w.clientWidth + 2) { if (!w.hasAttribute('tabindex')) w.tabIndex = 0; if (!w.getAttribute('aria-label')) { const h = w.closest('.card') && $('.card-h h3', w.closest('.card')); w.setAttribute('role', 'region'); w.setAttribute('aria-label', h ? h.textContent.trim() : 'Scrollable content'); } } });
+}
+new MutationObserver(ms => {
+  let scan = false;
+  for (const m of ms) {
+    if (m.type === 'attributes') { if (m.target.tagName === 'BUTTON') ariaSync(m.target); }
+    else if (m.addedNodes.length) scan = true;
+  }
+  if (scan) { cancelAnimationFrame(ariaScan.raf); ariaScan.raf = requestAnimationFrame(() => ariaScan(document)); }
+}).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+// arrow keys move between tabs
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  if (!t.matches || !t.matches('.tabs > button') || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const bs = $$(':scope > button:not(.hide)', t.parentElement), i = bs.indexOf(t);
+  const n = e.key === 'Home' ? 0 : e.key === 'End' ? bs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + bs.length) % bs.length;
+  e.preventDefault(); bs[n].focus(); bs[n].click();
+});
+
+const KEYS = [
+  ['Ctrl K', 'Command palette'], ['?', 'This cheat sheet'],
+  ['/', 'Focus the page filter'], ['[', 'Collapse or expand the sidebar'],
+  ['r', 'Refresh this page'], ['Esc', 'Close the top overlay / clear selection'],
+  ['j k', 'Move through table rows'], ['Enter', 'Open the focused row'],
+  ['x', 'Select the focused row'], ['g then a letter', 'Go to a page (below)'],
+];
+function showKeys() {
+  if ($('.modal.keys-m')) return;
+  const k = s => s.split(' ').map(x => x === 'then' ? '<span class="mute">then</span>' : `<kbd>${esc(x)}</kbd>`).join(' ');
+  const o = openOverlay('modal wide keys-m', `<div class="modal-b"><h2>Keyboard shortcuts</h2>
+    <div class="keys">${KEYS.map(([a, b]) => `<div><span>${b}</span><span>${k(a)}</span></div>`).join('')}</div>
+    <h4 class="label" style="margin:var(--space-3) 0 0">Go to page</h4>
+    <div class="keys">${PAGES.filter(p => !(p.linux && S.info && S.info.platform === 'darwin')).map(p => `<div><span>${p.t}</span><span><kbd>g</kbd> <kbd>${p.k}</kbd></span></div>`).join('')}</div></div>
+    <div class="modal-f"><button class="btn" data-c>Close</button></div>`);
+  $('[data-c]', o.el).onclick = () => o.close();
+  setTimeout(() => $('[data-c]', o.el).focus(), 20);
+}
+
+// j/k row focus inside the page's main table; Enter opens it, x selects it
+function tableNav(key) {
+  const rows = $$('#pg .tbl tbody tr').filter(r => r.offsetParent && (r.classList.contains('click') || r.dataset.pid || r.dataset.u || r.dataset.id || r.dataset.port));
+  if (!rows.length) return false;
+  let i = rows.findIndex(r => r.classList.contains('kf'));
+  if (key === 'Enter' || key === 'x') {
+    if (i < 0) return false;
+    if (key === 'x') { const c = $('.sel-c input', rows[i]); if (c) { c.click(); return true; } return false; }
+    rows[i].click(); return true;
+  }
+  if (i >= 0) rows[i].classList.remove('kf');
+  i = key === 'j' ? Math.min(i + 1, rows.length - 1) : Math.max(i - 1, 0);
+  rows[i].classList.add('kf');
+  rows[i].scrollIntoView({ block: 'nearest' });
+  return true;
+}
 
 let gPending = 0;
 document.addEventListener('keydown', e => {
   const app = $('#root .app');
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { if (app) { e.preventDefault(); openPalette(); } return; }
   if (e.key === 'Escape') {
-    if (menuEl) return closeMenu();
+    if (menuEl) return closeMenu(true);
+    if (popEl) return closePop();
     if (overlays.length) { overlays[overlays.length - 1].close(); return; }
-    if (bellOpen) closeBell();
+    if (bellOpen) { closeBell(); $('#bell').focus(); return; }
+    if ($('#side.open')) { closeSide(); $('#burger').focus(); return; }
+    const clr = $('#pg .bulk [data-clear]'); if (clr) { clr.click(); return; }
+    $$('#pg tr.kf').forEach(r => r.classList.remove('kf'));
     return;
   }
   const typing = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable || e.target.closest('.xterm');
   if (typing || e.ctrlKey || e.metaKey || e.altKey || !app || overlays.length) return;
+  if (e.key === '?') { e.preventDefault(); showKeys(); return; }
   if (e.key === '/') { const s = $('#pg .search input'); if (s) { e.preventDefault(); s.focus(); s.select(); } return; }
   if (e.key === '[') { e.preventDefault(); toggleSide(); return; }
   if (e.key === 'g') { gPending = Date.now(); return; }
@@ -3231,7 +3534,10 @@ document.addEventListener('keydown', e => {
     gPending = 0;
     const p = PAGES.find(x => x.k === e.key);
     if (p) { e.preventDefault(); navigate(p.id); }
+    return;
   }
+  if (e.key === 'r' && page) { e.preventDefault(); const f = page.poll || page.load; if (f) { f.call(page).catch(() => { }); toast('Refreshed', 'info', 1200); } return; }
+  if (['j', 'k', 'x'].includes(e.key) || (e.key === 'Enter' && e.target === document.body)) { if (tableNav(e.key)) e.preventDefault(); }
 });
 
 function teardown() {
@@ -3291,10 +3597,9 @@ function start() {
   started = true;
   addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && page && page.poll) page.poll().catch(() => { }); });
-  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (store.get('theme', 'dark') === 'auto') applyTheme(); });
 }
 
-applyTheme();
+readColors();
 applyLite();
 showLogin();
 
