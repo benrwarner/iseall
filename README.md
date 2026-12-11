@@ -93,8 +93,9 @@ Tables remember their column visibility and density, and filters live in the URL
 ## Install on the Pi
 
 ```sh
-# on any machine with Go ≥ 1.24 (or on the Pi itself)
-./build.sh                         # → dist/iseall-linux-{arm64,armv7,armv6,amd64}
+# on any machine with Go ≥ 1.24 and Node ≥ 18 (or on the Pi itself)
+./build.sh                         # → dist/iseall-linux-{arm64,armv7,armv6,amd64}, UI minified
+MINIFY=0 ./build.sh                # Go only: embeds web/ as written
 
 # copy the folder to the Pi, then:
 sudo ./install.sh                  # installs + enables iseall.service (starts on every boot)

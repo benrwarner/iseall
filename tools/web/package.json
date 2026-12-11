@@ -1,0 +1,12 @@
+{
+  "name": "iseall-web-build",
+  "private": true,
+  "description": "Minifies web/ into build/web/ for release builds (go build -tags minified). Never shipped itself.",
+  "type": "module",
+  "scripts": {
+    "minify": "node minify.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

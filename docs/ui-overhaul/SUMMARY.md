@@ -13,7 +13,7 @@ Personal details (e-mail, host and device names, tailnet domain, public and link
 | axe, serious and critical (`npm run axe`) | **Pass**: 0 on 16 routes, plus 10 overlay and interaction states (palette, shortcut sheet, alerts, user menu, a drawer, a row menu, table tools, the port drawer, selected and hovered rows, master–detail) |
 | No hex or `rgb(` outside `web/tokens.css` | **Pass**, with two exceptions: the `theme-color` meta tag and favicon in `index.html` (these can't read CSS variables), and the canvas `rgba()` helper, which converts token values at runtime |
 | `go vet`, `go test`, `go build`, `node --check web/app.js` | **Pass** |
-| Payload budget (+15 KB gzipped) | **Over**: +20.9 KB (78.7 KB → 99.7 KB gzip -9). See the open questions |
+| Payload budget (+15 KB gzipped) | **Pass** in release builds: +7.7 KB (76.9 KB → 84.6 KB gzip -9), using the esbuild minify step `build.sh` now runs. Unminified source (a plain `go build`) is +20.9 KB |
 
 ### Overflow at 1280×720, before → after (px of page scroll)
 
@@ -71,10 +71,10 @@ Depth comes from layers (bg → surface → raised), not shadows. The only shado
 
 ## Dev tooling (never shipped)
 
-`tools/ui/` has dev dependencies `playwright` and `@axe-core/playwright`. It uses the system Chrome unless `PW_BUNDLED` is set. Scripts: `shots.mjs` (redacted screenshots; `MOCK=1` for fixtures), `fit.mjs` (scroll check), `axe.mjs` (routes plus overlay states; `AXE_NODES=1` prints nodes), `contrast.mjs` and `peek.mjs`. All take `ISEALL_URL` and `ISEALL_PASS`. No API, data model or business logic changed.
+`tools/ui/` has dev dependencies `playwright` and `@axe-core/playwright`. It uses the system Chrome unless `PW_BUNDLED` is set. Scripts: `shots.mjs` (redacted screenshots; `MOCK=1` for fixtures), `fit.mjs` (scroll check), `axe.mjs` (routes plus overlay states; `AXE_NODES=1` prints nodes), `contrast.mjs` and `peek.mjs`. All take `ISEALL_URL` and `ISEALL_PASS`. `tools/web/` has one dev dependency, `esbuild`: `minify.mjs` writes a minified copy of `web/` to `build/web/` (gitignored), and `go build -tags minified` embeds that copy instead of `web/`. `build.sh` does both by default. Use `MINIFY=0` for a Go-only build. A plain `go build` still embeds `web/` unchanged. No API, data model or business logic changed.
 
 ## Open questions
 
-1. **Payload budget.** The UI is +20.9 KB gzipped against the +15 KB allowance. The growth is feature code (table tooling, overlays, keyboard support, the page rewrites), not dead code: no unused functions remain, and 18 dead CSS rules were removed. Stripping comments and indentation alone saves about 4.7 KB (still +16 KB). A real minifier would bring it comfortably under budget, but the project has no build step today: it would mean adding one (for example `esbuild` as a dev dependency, run before `go build`). Is that wanted, or is the overage acceptable?
-2. **Screenshots in git history.** The first commit on this branch (`6b6487d`) added before-screenshots that were *not* redacted (they show the tailnet account e-mail, device names and public IPv6). Later commits replace them with redacted versions, but the originals stay in history. The branch is not pushed, so it can still be rewritten. Should I rewrite it before it goes anywhere?
-3. **`dist/` binaries.** They are still the v1.0.0 build with the old UI. Rebuild them, and commit them or leave that to the release process?
+The branch history was rewritten before any push: every commit now carries only redacted screenshots, and the hostname in the PLAN.md wireframe is masked.
+
+1. **`dist/` binaries.** They are still the v1.0.0 build with the old UI. Rebuild them, and commit them or leave that to the release process?

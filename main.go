@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -26,9 +25,6 @@ import (
 	"syscall"
 	"time"
 )
-
-//go:embed web
-var webFS embed.FS
 
 var version = "1.0.0"
 
@@ -115,7 +111,7 @@ type staticFile struct {
 
 func staticHandler() http.Handler {
 	files := map[string]*staticFile{}
-	sub, _ := fs.Sub(webFS, "web")
+	sub, _ := fs.Sub(webFS, webRoot)
 	fs.WalkDir(sub, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
