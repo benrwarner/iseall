@@ -38,7 +38,7 @@ const pad2 = n => String(n).padStart(2, '0');
 const clock = ms => { const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
 const lvl = (p, w = 70, c = 90) => p >= c ? 'crit' : p >= w ? 'warn' : '';
 const bar = (p, cls = '', extra = '') => `<div class="bar ${cls} ${extra}"><i style="width:${clamp(p).toFixed(1)}%"></i></div>`;
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const plural = (n, w, pl) => `${n} ${n === 1 ? w : pl || w + 's'}`;
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const download = (name, text) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
 
@@ -412,7 +412,7 @@ const tblBtn = id => `<button class="ib" id="${id}" aria-label="Table options: d
 function bulkBar(host, n, what, actions, clear) {
   if (!host) return;
   if (!n) { host.innerHTML = ''; return; }
-  host.innerHTML = `<div class="bulk" role="region" aria-label="Bulk actions"><b>${plural(n, what)} selected</b>${actions.map((a, i) => `<button class="btn sm ${a.cls || ''}" data-bi="${i}">${ic(a.icon)}${esc(a.label)}</button>`).join('')}<button class="btn sm ghost" data-clear>${ic('x')}Clear</button></div>`;
+  host.innerHTML = `<div class="bulk" role="region" aria-label="Bulk actions"><b>${plural(n, what, what === 'process' ? 'processes' : '')} selected</b>${actions.map((a, i) => `<button class="btn sm ${a.cls || ''}" data-bi="${i}">${ic(a.icon)}${esc(a.label)}</button>`).join('')}<button class="btn sm ghost" data-clear>${ic('x')}Clear</button></div>`;
   host.onclick = e => { const b = e.target.closest('[data-bi]'); if (b) return actions[+b.dataset.bi].fn(); if (e.target.closest('[data-clear]')) clear(); };
 }
 const selTh = what => `<th class="sel-c" data-lock><input type="checkbox" data-selall aria-label="Select all ${esc(what)}"></th>`;
@@ -1435,8 +1435,8 @@ P.processes = {
     const procs = () => [...this.sel].map(pid => (this.data.procs.find(p => p.pid === pid) || { pid, name: 'pid ' + pid }));
     const send = async sig => {
       const list = procs();
-      if (!await confirmBox(`${sig === 'KILL' ? 'Force kill' : 'Terminate'} ${plural(list.length, 'process')}?`, list.slice(0, 12).map(p => `<span class="chip">${esc(p.name)} · ${p.pid}</span>`).join(' ') + (list.length > 12 ? ` <span class="mute">+${list.length - 12} more</span>` : ''), { ok: sig === 'KILL' ? 'Kill all' : 'Terminate all', danger: true })) return;
-      await runBulk(list.map(p => p.pid), pid => post('/api/procs/signal', { pid, sig }), n => `Sent SIG${sig} to ${plural(n, 'process')}`);
+      if (!await confirmBox(`${sig === 'KILL' ? 'Force kill' : 'Terminate'} ${plural(list.length, 'process', 'processes')}?`, list.slice(0, 12).map(p => `<span class="chip">${esc(p.name)} · ${p.pid}</span>`).join(' ') + (list.length > 12 ? ` <span class="mute">+${list.length - 12} more</span>` : ''), { ok: sig === 'KILL' ? 'Kill all' : 'Terminate all', danger: true })) return;
+      await runBulk(list.map(p => p.pid), pid => post('/api/procs/signal', { pid, sig }), n => `Sent SIG${sig} to ${plural(n, 'process', 'processes')}`);
       this.sel.clear(); this.poll().catch(() => { });
     };
     bulkBar($('#ps-bulk'), this.sel.size, 'process', [
@@ -2093,115 +2093,132 @@ async function svcDrawer(unit) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 P.startup = {
-  mount(el) {
+  mount(el, q) {
     this.el = el;
-    el.innerHTML = `<div class="summary">${'<div class="card"><div class="skel"></div><div class="skel"></div></div>'.repeat(4)}</div><div class="card"><div class="skel"></div><div class="skel"></div></div>`;
+    this.tab = ['apps', 'ctr', 'boot', 'sched', 'other'].includes(q.get('t')) ? q.get('t') : 'apps';
+    el.innerHTML = `
+      <div class="strip" id="su-sum">${'<div class="stat"><div class="skel"></div><div class="skel"></div></div>'.repeat(4)}</div>
+      <div class="card flush fill">
+        <div class="card-h"><div class="tabs" id="su-tabs" aria-label="Startup" style="border:0">
+          <button data-t="apps">${ic('rocket')}My startup apps <span class="cnt" id="su-n-apps"></span></button>
+          <button data-t="ctr">${ic('box')}Containers <span class="cnt" id="su-n-ctr"></span></button>
+          <button data-t="boot">${ic('clock')}Boot timeline</button>
+          <button data-t="sched">${ic('cal')}Timers &amp; cron <span class="cnt" id="su-n-sched"></span></button>
+          <button data-t="other">${ic('power')}Other <span class="cnt" id="su-n-other"></span></button></div>
+          <div class="r" id="su-act"></div></div>
+        <div class="tbl-wrap" id="su-b" role="tabpanel">${'<div class="skel"></div>'.repeat(4)}</div>
+      </div>`;
     el.onclick = e => this.click(e);
     el.onchange = e => {
       const s = e.target.closest('select[data-policy]');
       if (s) act(() => post(`/api/docker/c/${s.dataset.policy}/policy`, { policy: s.value }), `Restart policy → ${s.value}`).then(() => this.load()).catch(() => { });
       const t = e.target.closest('[data-app-en]');
-      if (t) act(() => post(`/api/services/${encodeURIComponent(t.dataset.appEn)}/${t.checked ? 'enable' : 'disable'}`), t.checked ? 'Will start at boot' : 'Won\'t start at boot').then(() => this.load()).catch(() => { });
+      if (t) {
+        const on = t.checked, u = t.dataset.appEn;
+        act(() => post(`/api/services/${encodeURIComponent(u)}/${on ? 'enable' : 'disable'}`)).then(() => {
+          toast(on ? 'Will start at boot' : 'Won\'t start at boot', 'ok', 3500, { label: 'Undo', fn: () => act(() => post(`/api/services/${encodeURIComponent(u)}/${on ? 'disable' : 'enable'}`), 'Reverted').then(() => this.load()) });
+          this.load();
+        }).catch(() => { t.checked = !on; });
+      }
     };
-    this.load().catch(e => { el.innerHTML = `<div class="card empty">${ic('alert')}<b>${esc(e.message)}</b></div>`; });
+    this.load().catch(e => { $('#su-b').innerHTML = errorState(e.message, 'su-retry'); $('#su-retry').onclick = () => this.load().catch(() => { }); });
   },
   async load() {
     const [b, sch] = await Promise.all([api('/api/boot'), api('/api/schedule').catch(() => ({}))]);
     if (pageId !== 'startup') return;
-    this.b = b;
-    this.render(b, sch);
+    this.b = b; this.sch = sch;
+    this.render();
   },
-  render(b, sch) {
+  render() {
+    const b = this.b, sch = this.sch || {};
+    if (!b) return;
+    $$('#su-tabs button').forEach(x => x.classList.toggle('on', x.dataset.t === this.tab));
+    setQuery({ t: this.tab === 'apps' ? '' : this.tab });
     const blame = b.blame || [];
     const secs = s => { let t = 0; s.replace(/([\d.]+)(min|ms|s|us)/g, (_, n, u) => { t += +n * { min: 60, s: 1, ms: .001, us: 1e-6 }[u]; }); return t; };
-    const maxB = Math.max(...blame.map(x => secs(x[0])), .001);
     const total = ((b.bootTime || '').match(/=\s*(.+)$/) || [])[1] || '—';
-    const apps = b.apps || [];
-    const ctrs = b.containers || [];
+    const apps = b.apps || [], ctrs = b.containers || [];
     const ctrBoot = ctrs.filter(c => c.policy && c.policy !== 'no').length;
+    const timers = (sch.timers || []).filter(t => t.active === 'active'), cron = sch.cron || [];
     const autos = [
       ...(b.cronReboot || []).map(j => ({ kind: '@reboot cron', name: j.user, exec: j.cmd, src: j.source })),
       ...(b.autostart || []).map(a => ({ kind: a.kind, name: a.name, exec: a.exec, src: a.source })),
       ...(b.rcLocal || []).map(l => ({ kind: 'rc.local', name: '', exec: l, src: '/etc/rc.local' })),
     ];
-    this.el.innerHTML = `
-      <div class="summary">
-        <div class="card hl"><div class="label">Last boot took</div><div class="big">${esc(total)}</div></div>
-        <div class="card"><div class="label">Your startup apps</div><div class="big">${apps.length}</div></div>
-        <div class="card"><div class="label">Containers that auto-start</div><div class="big">${ctrBoot}<small class="mute" style="font-size:14px"> / ${ctrs.length}</small></div></div>
-        <div class="card"><div class="label">Services enabled at boot</div><div class="big">${(b.enabled || []).length}</div></div>
-      </div>
-
-      <div class="card">
-        <div class="card-h"><h3>${ic('rocket')} Startup apps</h3><div class="r"><button class="btn pri" data-a="new">${ic('plus')}New startup app</button></div></div>
-        <p class="mute" style="margin:-4px 0 14px;font-size:13px">Programs and scripts that launch at power-on. Each one is a real systemd service: supervised, restarted on crash, and logged.</p>
-        <div class="grid g3">${apps.map(a => {
-          const on = a.active === 'active';
-          const n = esc(a.name);
-          return `<div class="card app-card" style="background:var(--color-surface-raised)">
-            <div class="row"><span class="dot ${a.active === 'failed' ? 'crit' : on ? 'ok pulse' : ''}"></span><b class="grow trunc">${n}</b>
-              <label class="switch" title="Start at boot"><input type="checkbox" data-app-en="iseall-${n}.service" ${a.enabled === 'enabled' ? 'checked' : ''}><i></i></label></div>
-            <div class="cmd" title="${esc(a.command)}">${esc(a.command)}</div>
-            <div class="chips"><span class="badge ${a.active === 'failed' ? 'crit' : on ? 'ok' : 'mute'}">${esc(a.sub || a.active || 'unknown')}</span>
-              ${a.user ? `<span class="chip">${ic('user')}${esc(a.user)}</span>` : ''}<span class="chip">restart: ${esc(a.restart)}</span>${a.delay ? `<span class="chip">${ic('clock')}${a.delay}s delay</span>` : ''}${a.network ? `<span class="chip">${ic('globe')}after network</span>` : ''}</div>
-            <div class="row" style="gap:2px;margin:0 -6px -6px">
-              ${on ? `<button class="ib warn" data-a="app" data-op="stop" data-n="${n}" title="Stop">${ic('stop')}</button>` : `<button class="ib ok" data-a="app" data-op="start" data-n="${n}" title="Start">${ic('play')}</button>`}
-              <button class="ib" data-a="app" data-op="restart" data-n="${n}" title="Restart">${ic('restart')}</button>
-              <button class="ib" data-a="app" data-op="logs" data-n="${n}" title="Logs">${ic('list')}</button>
-              <button class="ib" data-a="edit" data-n="${n}" title="Edit">${ic('edit')}</button>
-              <button class="ib crit" data-a="del" data-n="${n}" title="Delete" style="margin-left:auto">${ic('trash')}</button></div>
-          </div>`;
-        }).join('') || `<div class="empty" style="grid-column:1/-1">${ic('rocket')}<b>No startup apps yet</b>Add a script, binary or command to run every time the machine powers on.</div>`}</div>
-      </div>
-
-      <div class="grid g2 mt">
-        <div class="card flush"><div class="card-h"><h3>${ic('box')} Containers at boot</h3><div class="r mute" style="font-size:12px">restart policy</div></div>
-          <div class="tbl-wrap" style="max-height:420px"><table class="tbl"><tbody>${ctrs.map(c => `<tr>
-            <td><div class="row"><span class="dot ${c.state === 'running' ? 'ok' : ''}"></span><b>${esc(c.name)}</b></div></td>
-            <td class="r">${c.policy === 'no' ? '<span class="badge mute">manual</span>' : '<span class="badge ok">auto-starts</span>'}</td>
-            <td class="r" style="width:150px">${policySelect(c.id, c.policy)}</td></tr>`).join('') || '<tr><td class="mute" style="padding:18px">No containers</td></tr>'}</tbody></table></div></div>
-        <div class="card"><div class="card-h"><h3>${ic('clock')} Boot timeline</h3><div class="r mute" style="font-size:12px">slowest units</div></div>
-          <div class="blame">${blame.slice(0, 12).map(([t, u]) => { const v = secs(t); return `<div class="blame-r"><span class="trunc mono" title="${esc(u)}">${esc(u)}</span>${bar(v / maxB * 100, v > 10 ? 'crit' : v > 3 ? 'warn' : '')}<span class="num mute" style="text-align:right">${esc(t)}</span></div>`; }).join('') || '<span class="mute">systemd-analyze unavailable</span>'}</div>
-        </div>
-      </div>
-
-      <div class="card mt"><div class="card-h"><h3>${ic('layers')} Services enabled at boot</h3><div class="r"><button class="btn sm ghost" data-go="services" data-f="enabled">Manage ${ic('ext')}</button></div></div>
-        <div class="chips">${(b.enabled || []).map(u => `<a class="chip" href="javascript:void 0" data-svc="${esc(u)}">${esc(u.replace(/\.service$/, ''))}</a>`).join('')}</div></div>
-
-      <div class="grid g2 mt">
-        <div class="card flush"><div class="card-h"><h3>${ic('cal')} Timers</h3></div><div class="tbl-wrap" style="max-height:380px"><table class="tbl"><thead><tr><th>Timer</th><th>Next run</th><th>Last run</th></tr></thead><tbody>
-          ${(sch.timers || []).filter(t => t.active === 'active').map(t => `<tr><td><b>${esc(t.unit.replace(/\.timer$/, ''))}</b><div class="sub">${esc(t.desc)}</div></td><td class="mute" style="font-size:12px">${esc(t.next || '—')}</td><td class="mute" style="font-size:12px">${esc(t.last || '—')}</td></tr>`).join('') || '<tr><td colspan="3" class="mute">No active timers</td></tr>'}
-        </tbody></table></div></div>
-        <div class="card flush"><div class="card-h"><h3>${ic('clock')} Cron jobs</h3></div><div class="tbl-wrap" style="max-height:380px"><table class="tbl"><thead><tr><th>Schedule</th><th>User</th><th>Command</th></tr></thead><tbody>
-          ${(sch.cron || []).map(j => `<tr><td class="mono" style="white-space:nowrap">${esc(j.sched)}</td><td>${esc(j.user)}</td><td><div class="cmd" style="max-width:340px" title="${esc(j.cmd)}">${esc(j.cmd)}</div><div class="sub">${esc(j.source)}</div></td></tr>`).join('') || '<tr><td colspan="3" class="mute">No cron jobs</td></tr>'}
-        </tbody></table></div></div>
-      </div>
-
-      ${autos.length ? `<div class="card flush mt"><div class="card-h"><h3>${ic('power')} Other things that run at boot</h3></div><div class="tbl-wrap"><table class="tbl"><tbody>
-        ${autos.map(a => `<tr><td style="width:130px"><span class="badge vio">${esc(a.kind)}</span></td><td><b>${esc(a.name)}</b><div class="cmd" style="max-width:600px">${esc(a.exec)}</div></td><td class="mono mute hide-sm" style="font-size:11.5px">${esc(a.src)}</td></tr>`).join('')}
-      </tbody></table></div></div>` : ''}`;
+    const failed = apps.filter(a => a.active === 'failed').length;
+    $('#su-sum').innerHTML = `
+      <button class="stat" data-tab="boot"><span class="stat-l">Last boot took</span><span class="stat-v">${esc(total)}</span><span class="stat-s">${blame.length ? `slowest: <span class="mono">${esc(blame[0][1])}</span>` : 'see the timeline'}</span></button>
+      <button class="stat ${failed ? 'crit' : ''}" data-tab="apps"><span class="stat-l">Your startup apps</span><span class="stat-v">${apps.length}</span><span class="stat-s">${failed ? `<span class="badge crit">${failed} failed</span>` : apps.length ? `${apps.filter(a => a.active === 'active').length} running` : 'none yet'}</span></button>
+      <button class="stat" data-tab="ctr"><span class="stat-l">Containers that auto-start</span><span class="stat-v">${ctrBoot}<small class="mute"> / ${ctrs.length}</small></span><span class="stat-s">by restart policy</span></button>
+      <a class="stat" href="#/services?f=enabled"><span class="stat-l">Services enabled at boot</span><span class="stat-v">${(b.enabled || []).length}</span><span class="stat-s">Manage in Services ${ic('ext')}</span></a>`;
+    $('#su-n-apps').textContent = apps.length; $('#su-n-ctr').textContent = ctrs.length;
+    $('#su-n-sched').textContent = timers.length + cron.length; $('#su-n-other').textContent = autos.length;
+    $('#su-act').innerHTML = this.tab === 'apps' ? `<button class="btn pri sm" data-a="new">${ic('plus')}New startup app</button>` : '';
+    const body = $('#su-b');
+    const empty = (i, t, s) => `<div class="empty">${ic(i)}<b>${t}</b>${s}</div>`;
+    if (this.tab === 'apps') {
+      body.innerHTML = apps.length ? `<table class="tbl"><thead><tr><th>App</th><th>State</th><th data-col="Start at boot">Boot</th><th class="hide-sm">Options</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${apps.map(a => {
+        const on = a.active === 'active', n = esc(a.name);
+        return `<tr data-n="${n}">
+          <td><b>${n}</b><div class="cmd" style="max-width:420px" title="${esc(a.command)}">${esc(a.command)}</div></td>
+          <td><span class="badge ${a.active === 'failed' ? 'crit' : on ? 'ok' : 'mute'}">${esc(a.sub || a.active || 'unknown')}</span></td>
+          <td><label class="switch" data-tip="Start at boot"><input type="checkbox" data-app-en="iseall-${n}.service" ${a.enabled === 'enabled' ? 'checked' : ''} aria-label="Start ${n} at boot"><i></i></label></td>
+          <td class="hide-sm"><div class="chips">${a.user ? `<span class="chip">${ic('user')}${esc(a.user)}</span>` : ''}<span class="chip">restart: ${esc(a.restart)}</span>${a.delay ? `<span class="chip">${ic('clock')}${a.delay}s delay</span>` : ''}${a.network ? `<span class="chip">${ic('globe')}after network</span>` : ''}</div></td>
+          <td class="acts">
+            ${on ? `<button class="ib" data-a="app" data-op="restart" data-n="${n}" aria-label="Restart ${n}" data-tip="Restart">${ic('restart')}</button>` : `<button class="ib ok" data-a="app" data-op="start" data-n="${n}" aria-label="Start ${n}" data-tip="Start">${ic('play')}</button>`}
+            <button class="ib" data-a="edit" data-n="${n}" aria-label="Edit ${n}" data-tip="Edit">${ic('edit')}</button>
+            <button class="ib" data-a="more" data-n="${n}" aria-label="More actions for ${n}">${ic('more')}</button></td></tr>`;
+      }).join('')}</tbody></table>`
+        : empty('rocket', 'No startup apps yet', `Add a script, binary or command to run every time the machine powers on. Each one becomes a supervised systemd service.<div style="margin-top:var(--space-3)"><button class="btn pri" data-a="new">${ic('plus')}New startup app</button></div>`);
+    } else if (this.tab === 'ctr') {
+      body.innerHTML = ctrs.length ? `<table class="tbl"><thead><tr><th>Container</th><th>At boot</th><th>Restart policy</th></tr></thead><tbody>${ctrs.map(c => `<tr>
+        <td><b>${esc(c.name)}</b> <span class="badge ${c.state === 'running' ? 'ok' : 'mute'}">${esc(c.state)}</span></td>
+        <td>${c.policy === 'no' ? '<span class="badge mute">manual</span>' : '<span class="badge ok">auto-starts</span>'}</td>
+        <td style="width:200px"><label class="sr-only" for="sp-${esc(c.id)}">Restart policy for ${esc(c.name)}</label>${policySelect(c.id, c.policy).replace('<select', `<select id="sp-${esc(c.id)}"`)}</td></tr>`).join('')}</tbody></table>`
+        : empty('box', 'No containers', 'Docker containers and their restart policies show up here.');
+    } else if (this.tab === 'boot') {
+      const maxB = Math.max(...blame.map(x => secs(x[0])), .001);
+      body.innerHTML = blame.length ? `<div style="padding:var(--space-3) var(--space-4)"><p class="label" style="margin:0 0 var(--space-3)">Slowest units in the last boot (${esc(total)} in total)</p><div class="blame">${blame.slice(0, 30).map(([t, u]) => { const v = secs(t); return `<div class="blame-r"><span class="trunc mono" title="${esc(u)}">${esc(u)}</span>${bar(v / maxB * 100, v > 10 ? 'crit' : v > 3 ? 'warn' : '')}<span class="num mute" style="text-align:right">${esc(t)}</span></div>`; }).join('')}</div></div>`
+        : empty('clock', 'Timeline unavailable', 'systemd-analyze is not available on this machine.');
+    } else if (this.tab === 'sched') {
+      body.innerHTML = timers.length + cron.length ? `<table class="tbl"><thead><tr><th>Job</th><th>Kind</th><th>Schedule / next run</th><th class="hide-sm">Last run / source</th></tr></thead><tbody>
+        ${timers.map(t => `<tr><td><b>${esc(t.unit.replace(/\.timer$/, ''))}</b><div class="sub">${esc(t.desc)}</div></td><td><span class="badge info">timer</span></td><td class="mute">${esc(t.next || '—')}</td><td class="mute hide-sm">${esc(t.last || '—')}</td></tr>`).join('')}
+        ${cron.map(j => `<tr><td><div class="cmd" style="max-width:420px" title="${esc(j.cmd)}">${esc(j.cmd)}</div><div class="sub">as ${esc(j.user)}</div></td><td><span class="badge mute">cron</span></td><td class="mono">${esc(j.sched)}</td><td class="mono mute hide-sm">${esc(j.source)}</td></tr>`).join('')}
+      </tbody></table>` : empty('cal', 'Nothing scheduled', 'No active systemd timers or cron jobs.');
+    } else {
+      body.innerHTML = autos.length ? `<table class="tbl"><thead><tr><th>Kind</th><th>What runs</th><th class="hide-sm">Defined in</th></tr></thead><tbody>
+        ${autos.map(a => `<tr><td style="width:130px"><span class="badge info">${esc(a.kind)}</span></td><td><b>${esc(a.name)}</b><div class="cmd" style="max-width:600px">${esc(a.exec)}</div></td><td class="mono mute hide-sm">${esc(a.src)}</td></tr>`).join('')}
+      </tbody></table>` : empty('power', 'Nothing else runs at boot', 'No @reboot cron entries, desktop autostart files or rc.local commands were found.');
+    }
   },
   async click(e) {
-    const g = e.target.closest('[data-go]');
-    if (g) return navigate(g.dataset.go, g.dataset.f ? 'f=' + g.dataset.f : '');
-    const sv = e.target.closest('[data-svc]');
-    if (sv) return svcDrawer(sv.dataset.svc);
+    const tb = e.target.closest('[data-t], [data-tab]');
+    if (tb && (tb.closest('#su-tabs') || tb.dataset.tab)) { this.tab = tb.dataset.t || tb.dataset.tab; this.render(); return; }
     const b = e.target.closest('[data-a]');
     if (!b) return;
     const a = ((this.b && this.b.apps) || []).find(x => x.name === b.dataset.n);
     const reload = () => this.load().catch(() => { });
+    const unit = a && `iseall-${a.name}.service`;
+    const op = (o, msg) => act(() => post(`/api/services/${encodeURIComponent(unit)}/${o}`), msg).then(() => setTimeout(reload, 600), () => { });
+    const del = async () => {
+      if (await confirmBox(`Delete “${esc(a.name)}”?`, 'The program is stopped and removed from startup. Its unit file is deleted.', { ok: 'Delete', danger: true }))
+        act(() => post(`/api/startup/${encodeURIComponent(a.name)}/delete`), 'Startup app deleted').then(reload, () => { });
+    };
     switch (b.dataset.a) {
       case 'new': return appForm(null, reload);
       case 'edit': return appForm(a, reload);
-      case 'del':
-        if (await confirmBox(`Delete “${esc(a.name)}”?`, 'The program is stopped and removed from startup.', { ok: 'Delete', danger: true }))
-          act(() => post(`/api/startup/${encodeURIComponent(a.name)}/delete`), 'Startup app deleted').then(reload, () => { });
-        return;
-      case 'app': {
-        const unit = `iseall-${a.name}.service`;
-        if (b.dataset.op === 'logs') return navigate('logs', 'unit=' + encodeURIComponent(unit));
-        return act(() => post(`/api/services/${encodeURIComponent(unit)}/${b.dataset.op}`), `${a.name}: ${b.dataset.op}`).then(() => setTimeout(reload, 600), () => { });
-      }
+      case 'app': return op(b.dataset.op, `${a.name}: ${b.dataset.op}`);
+      case 'more':
+        e.stopPropagation();
+        return showMenu(b, [
+          { label: 'Logs', icon: 'list', fn: () => navigate('logs', 'unit=' + encodeURIComponent(unit)) },
+          { label: 'Service details', icon: 'info', fn: () => svcDrawer(unit) },
+          '-',
+          a.active === 'active' ? { label: 'Stop', icon: 'stop', fn: () => op('stop', `${a.name} stopped`) } : { label: 'Start', icon: 'play', fn: () => op('start', `${a.name} started`) },
+          { label: 'Restart', icon: 'restart', fn: () => op('restart', `${a.name} restarted`) },
+          '-',
+          { label: 'Delete…', icon: 'trash', cls: 'crit', fn: del },
+        ]);
     }
   },
 };
@@ -2213,36 +2230,91 @@ const APP_TEMPLATES = [
   ['Compose stack', { command: 'docker compose up', workdir: '/home/pi/stack', user: '', restart: 'always', network: true, delay: 10 }],
 ];
 
+// formDrawer: a drawer holding a form with inline validation.
+// validate(get) returns { fieldName: 'message' } for the fields that are wrong; onOk(get) does the work and may throw.
+function formDrawer({ title, sub = '', body, ok = 'Save', validate = () => ({}), onOk, onOpen }) {
+  return new Promise(res => {
+    let done = false;
+    const o = drawer({ title, sub, body: `<form class="col" novalidate>${body}<button type="submit" hidden></button></form>`,
+      foot: `<span class="grow err-t" data-ferr role="alert"></span><button class="btn ghost" type="button" data-c>Cancel</button><button class="btn pri" type="button" data-ok>${esc(ok)}</button>`,
+      onClose: () => { if (!done) res(false); } });
+    const form = $('form', o.el);
+    const get = n => form.querySelector(`[name="${n}"]`);
+    const show = errs => {
+      $$('.field', form).forEach(f => {
+        const inp = $('input,select,textarea', f); if (!inp) return;
+        let m = $('.err', f);
+        const msg = errs[inp.name];
+        inp.setAttribute('aria-invalid', msg ? 'true' : 'false');
+        if (msg) {
+          if (!m) { m = document.createElement('div'); m.className = 'err'; m.id = 'err-' + inp.name; f.appendChild(m); }
+          m.textContent = msg; inp.setAttribute('aria-describedby', m.id);
+        } else if (m) { m.remove(); inp.removeAttribute('aria-describedby'); }
+      });
+      return Object.keys(errs);
+    };
+    let touched = false;
+    form.addEventListener('input', () => { if (touched) show(validate(get)); });
+    const submit = async () => {
+      touched = true;
+      const bad = show(validate(get));
+      if (bad.length) { const f = get(bad[0]); if (f) { const d = f.closest('details'); if (d) d.open = true; f.focus(); } return; }
+      const btn = $('[data-ok]', o.el); btn.disabled = true; btn.classList.add('busy');
+      $('[data-ferr]', o.el).textContent = '';
+      try { await onOk(get); done = true; o.close(); res(true); }
+      catch (err) { $('[data-ferr]', o.el).textContent = err.message; }
+      finally { btn.disabled = false; btn.classList.remove('busy'); }
+    };
+    form.onsubmit = e => { e.preventDefault(); submit(); };
+    $('[data-ok]', o.el).onclick = submit;
+    $('[data-c]', o.el).onclick = () => o.close();
+    onOpen && onOpen(form);
+  });
+}
+
 function appForm(a, done) {
   const v = a ? { ...a, env: (a.env || []).join('\n') } : { name: '', command: '', workdir: '', user: '', restart: 'on-failure', delay: 0, network: true, env: '' };
   const body = `
-    ${a ? '' : `<div class="chips"><span class="mute" style="font-size:12px;align-self:center">Start from:</span>${APP_TEMPLATES.map(([n], i) => `<button class="btn sm" data-tpl="${i}">${esc(n)}</button>`).join('')}</div>`}
-    <div class="field"><label>Name</label><input class="in mono" name="name" value="${esc(v.name)}" placeholder="my-bot" autocomplete="off"><div class="hint">lowercase, digits and dashes — becomes <span class="mono">iseall-name.service</span></div></div>
-    <div class="field"><label>Command</label><input class="in mono" name="command" value="${esc(v.command)}" placeholder="python3 bot.py --verbose" autocomplete="off"><div class="hint">Runs through /bin/sh, so pipes, &amp;&amp; and $VARS work.</div></div>
-    <div class="field-row">
-      <div class="field"><label>Working directory</label><input class="in mono" name="workdir" value="${esc(v.workdir)}" placeholder="/home/pi/app"></div>
-      <div class="field"><label>Run as user</label><input class="in mono" name="user" value="${esc(v.user)}" placeholder="root"></div>
-    </div>
-    <div class="field-row">
-      <div class="field"><label>When it exits</label><select class="in" name="restart">
-        <option value="on-failure" ${v.restart === 'on-failure' ? 'selected' : ''}>Restart if it crashes</option>
-        <option value="always" ${v.restart === 'always' ? 'selected' : ''}>Always restart</option>
-        <option value="no" ${v.restart === 'no' ? 'selected' : ''}>Run once</option></select></div>
-      <div class="field"><label>Start delay (seconds)</label><input class="in" type="number" min="0" max="3600" name="delay" value="${v.delay || 0}"></div>
-    </div>
-    <div class="field"><label>Environment variables</label><textarea class="in mono" name="env" placeholder="KEY=value&#10;ANOTHER=thing">${esc(v.env)}</textarea></div>
-    <label class="check"><span class="switch"><input type="checkbox" name="network" ${v.network ? 'checked' : ''}><i></i></span>Wait for the network before starting</label>
-    <label class="check"><span class="switch"><input type="checkbox" name="startNow" checked><i></i></span>Start it right now as well</label>`;
-  modal({
-    title: a ? `Edit ${esc(a.name)}` : 'New startup app', body, ok: a ? 'Save' : 'Create', wide: true,
-    onOpen: el => el.addEventListener('click', e => {
+    ${a ? '' : `<div class="chips" role="group" aria-label="Templates"><span class="label" style="align-self:center">Start from:</span>${APP_TEMPLATES.map(([n], i) => `<button type="button" class="btn sm" data-tpl="${i}">${esc(n)}</button>`).join('')}</div>`}
+    <div class="field"><label for="af-name">Name</label><input class="in mono" id="af-name" name="name" value="${esc(v.name)}" placeholder="my-bot" autocomplete="off" required><div class="hint">Lowercase letters, digits and dashes. It becomes <span class="mono">iseall-name.service</span>.</div></div>
+    <div class="field"><label for="af-cmd">Command</label><input class="in mono" id="af-cmd" name="command" value="${esc(v.command)}" placeholder="python3 bot.py --verbose" autocomplete="off" required><div class="hint">Runs through /bin/sh, so pipes, &amp;&amp; and $VARS work.</div></div>
+    <div class="field"><label for="af-wd">Working directory</label><input class="in mono" id="af-wd" name="workdir" value="${esc(v.workdir)}" placeholder="/home/pi/app"></div>
+    <label class="check"><span class="switch"><input type="checkbox" name="startNow" checked><i></i></span>Start it right now as well</label>
+    <details class="adv"${a ? ' open' : ''}><summary>Advanced</summary><div class="col" style="margin-top:var(--space-3)">
+      <div class="field-row">
+        <div class="field"><label for="af-user">Run as user</label><input class="in mono" id="af-user" name="user" value="${esc(v.user)}" placeholder="root"></div>
+        <div class="field"><label for="af-rs">When it exits</label><select class="in" id="af-rs" name="restart">
+          <option value="on-failure" ${v.restart === 'on-failure' ? 'selected' : ''}>Restart if it crashes</option>
+          <option value="always" ${v.restart === 'always' ? 'selected' : ''}>Always restart</option>
+          <option value="no" ${v.restart === 'no' ? 'selected' : ''}>Run once</option></select></div>
+      </div>
+      <div class="field"><label for="af-delay">Start delay (seconds)</label><input class="in" type="number" min="0" max="3600" id="af-delay" name="delay" value="${v.delay || 0}"></div>
+      <div class="field"><label for="af-env">Environment variables</label><textarea class="in mono" id="af-env" name="env" placeholder="KEY=value&#10;ANOTHER=thing">${esc(v.env)}</textarea><div class="hint">One KEY=value per line.</div></div>
+      <label class="check"><span class="switch"><input type="checkbox" name="network" ${v.network ? 'checked' : ''}><i></i></span>Wait for the network before starting</label>
+    </div></details>`;
+  formDrawer({
+    title: a ? `Edit ${esc(a.name)}` : 'New startup app', sub: 'Runs as a supervised systemd service', body, ok: a ? 'Save' : 'Create',
+    onOpen: form => form.addEventListener('click', e => {
       const t = e.target.closest('[data-tpl]'); if (!t) return;
       const tpl = APP_TEMPLATES[+t.dataset.tpl][1];
-      for (const [k, val] of Object.entries(tpl)) { const inp = el.querySelector(`[name="${k}"]`); if (!inp) continue; if (inp.type === 'checkbox') inp.checked = !!val; else inp.value = val; }
-      el.querySelector('[name="name"]').focus();
+      for (const [k, val] of Object.entries(tpl)) { const inp = form.querySelector(`[name="${k}"]`); if (!inp) continue; if (inp.type === 'checkbox') inp.checked = !!val; else inp.value = val; }
+      form.querySelector('[name="name"]').focus();
     }),
-    onOk: async el => {
-      const f = n => el.querySelector(`[name="${n}"]`);
+    validate: f => {
+      const e = {};
+      const n = f('name').value.trim();
+      if (!n) e.name = 'Give the app a name.';
+      else if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(n)) e.name = 'Use lowercase letters, digits and dashes, starting with a letter or digit (40 characters at most).';
+      if (!f('command').value.trim()) e.command = 'Enter the command to run.';
+      const wd = f('workdir').value.trim();
+      if (wd && !wd.startsWith('/')) e.workdir = 'Use an absolute path, starting with /.';
+      const d = +f('delay').value;
+      if (!(d >= 0 && d <= 3600)) e.delay = 'Enter a delay between 0 and 3600 seconds.';
+      const bad = f('env').value.split('\n').map(s => s.trim()).filter(Boolean).find(s => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(s));
+      if (bad) e.env = `“${bad.slice(0, 30)}” isn't KEY=value.`;
+      return e;
+    },
+    onOk: async f => {
       const req = {
         original: a ? a.name : '', name: f('name').value.trim(), command: f('command').value.trim(), workdir: f('workdir').value.trim(),
         user: f('user').value.trim(), restart: f('restart').value, delay: +f('delay').value || 0, network: f('network').checked,
@@ -3133,17 +3205,39 @@ P.terminal = {
 // ═══════════════════════════════════════════════════════════════════════════
 
 P.security = {
-  mount(el) {
+  mount(el, q) {
     this.el = el;
-    el.innerHTML = `<div class="summary" id="sc-sum">${'<div class="card"><div class="skel"></div><div class="skel"></div></div>'.repeat(4)}</div><div id="sc-b"></div>`;
-    el.onclick = e => { if (e.target.closest('#sc-upd')) this.updates(); const g = e.target.closest('[data-go]'); if (g) navigate(g.dataset.go); };
-    this.load().catch(e => { $('#sc-b').innerHTML = `<div class="card empty">${ic('alert')}<b>${esc(e.message)}</b></div>`; });
+    this.tab = ['sess', 'fail', 'upd'].includes(q.get('t')) ? q.get('t') : 'sess';
+    el.innerHTML = `<div class="strip" id="sc-sum">${'<div class="stat"><div class="skel"></div><div class="skel"></div></div>'.repeat(4)}</div>
+      <div class="grid fill" style="grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)">
+        <div class="card flex"><div class="card-h"><h3>${ic('shield')} Posture</h3><div class="r"><a class="btn sm ghost" href="#/report">Full report ${ic('ext')}</a></div></div><div class="card-b" id="sc-p">${'<div class="skel"></div>'.repeat(3)}</div></div>
+        <div class="card flush fill">
+          <div class="card-h"><div class="tabs" id="sc-tabs" aria-label="Activity" style="border:0">
+            <button data-t="sess">${ic('user')}Sessions &amp; logins</button><button data-t="fail">${ic('alert')}Failed logins <span class="cnt" id="sc-nf"></span></button><button data-t="upd">${ic('pkg')}Updates</button></div>
+            <div class="r" id="sc-act"></div></div>
+          <div class="tbl-wrap" id="sc-b" role="tabpanel">${'<div class="skel"></div>'.repeat(3)}</div>
+        </div>
+      </div>`;
+    el.onclick = e => {
+      if (e.target.closest('#sc-upd')) return this.updates();
+      const t = e.target.closest('#sc-tabs [data-t], [data-tab]');
+      if (t) { this.tab = t.dataset.t || t.dataset.tab; this.render(); if (this.tab === 'upd' && !this.u) this.updates(); }
+    };
+    this.load().catch(e => { $('#sc-b').innerHTML = errorState(e.message, 'sc-retry'); $('#sc-p').innerHTML = ''; $('#sc-retry').onclick = () => this.load().catch(() => { }); });
   },
   async load() {
     const [s, p] = await Promise.all([api('/api/security'), api('/api/ports').catch(() => null)]);
     if (pageId !== 'security') return;
     if (p) S.cache.ports = p;
-    const pub = p ? p.listen.filter(l => l.scope === 'public') : [];
+    this.s = s;
+    this.pub = p ? p.listen.filter(l => l.scope === 'public') : null;
+    this.render();
+  },
+  render() {
+    const s = this.s; if (!s) return;
+    $$('#sc-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === this.tab));
+    setQuery({ t: this.tab === 'sess' ? '' : this.tab });
+    const pub = this.pub || [];
     const sshd = s.sshd || {};
     const fwOn = /\bactive\b/.test(s.firewall) || /nftables \(\d/.test(s.firewall);
     const posture = [];
@@ -3152,43 +3246,49 @@ P.security = {
     if (!fwOn) posture.push(['warn', 'No active firewall detected', 'e.g. sudo ufw allow ssh && sudo ufw enable']);
     if (pub.length > 8) posture.push(['warn', `${pub.length} ports are exposed on every interface`, 'Bind internal-only services to 127.0.0.1']);
     if (s.failTotal > 50) posture.push(['warn', `${s.failTotal} failed SSH logins in 24h`, 'fail2ban or key-only auth will shut this down']);
-    $('#sc-sum').innerHTML = [
-      ['Failed SSH logins (24h)', s.failTotal, `from ${s.failIPs} address${s.failIPs === 1 ? '' : 'es'}`, s.failTotal > 20 ? 'warn-t' : 'ok-t'],
-      ['Active sessions', (s.sessions || []).length, 'logged in now', ''],
-      ['Exposed ports', pub.length, 'on every interface', pub.length > 8 ? 'warn-t' : ''],
-      ['Firewall', `<span style="font-size:17px">${esc(s.firewall)}</span>`, '', fwOn ? 'ok-t' : 'warn-t'],
-    ].map(([l, v, sub, c]) => `<div class="card"><div class="label">${l}</div><div class="big ${c}">${v}</div><div class="label">${sub}</div></div>`).join('');
-    $('#sc-b').innerHTML = `
-      <div class="grid g2">
-        <div class="card"><div class="card-h"><h3>${ic('shield')} Posture</h3></div>
-          ${posture.map(([l, t, h]) => `<div class="alert-li ${l}">${ic(l === 'crit' ? 'alert' : 'info')}<div class="grow"><b>${esc(t)}</b><div class="mute" style="font-size:12px">${esc(h)}</div></div></div>`).join('') || `<div class="alert-li">${ic('okc', 'ok-t')}<b>No obvious problems found</b></div>`}
-          <dl class="kvs" style="margin-top:12px"><dt>SSH port</dt><dd class="mono">${esc(sshd.Port || '22 (default)')}</dd><dt>Root login</dt><dd>${esc(sshd.PermitRootLogin || 'default')}</dd><dt>Password auth</dt><dd>${esc(sshd.PasswordAuthentication || 'default (yes)')}</dd></dl>
-        </div>
-        <div class="card"><div class="card-h"><h3>${ic('pkg')} Updates</h3><div class="r"><button class="btn sm" id="sc-upd">${ic('restart')}Check</button></div></div><div id="sc-u" class="mute">Reads the local apt cache for upgradable packages.</div></div>
-        <div class="card flush"><div class="card-h"><h3>${ic('alert')} Top offending IPs</h3></div><div class="tbl-wrap"><table class="tbl"><tbody>${(s.topIPs || []).map(x => `<tr><td class="mono">${esc(x.ip)}</td><td class="r"><span class="badge crit">${x.n} attempts</span></td></tr>`).join('') || '<tr><td class="mute" style="padding:16px">No failed logins</td></tr>'}</tbody></table></div></div>
-        <div class="card flush"><div class="card-h"><h3>${ic('user')} Sessions &amp; logins</h3></div><div class="tbl-wrap"><table class="tbl"><tbody>
-          ${(s.sessions || []).map(x => `<tr><td><span class="dot ok"></span> <b>${esc(x.user)}</b></td><td class="mono mute">${esc(x.tty)}</td><td class="mono">${esc(x.from || 'local')}</td><td class="mute">${esc(x.since)}</td></tr>`).join('')}
-          ${(s.accepts || []).slice().reverse().map(x => `<tr><td>${ic('check', 'ok-t')} ${esc(x.user)}</td><td class="mute">${esc(x.how)}</td><td class="mono">${esc(x.ip)}</td><td class="mute">${ago(x.ts)}</td></tr>`).join('')}
-          ${!(s.sessions || []).length && !(s.accepts || []).length ? '<tr><td class="mute" style="padding:16px">No SSH logins in the last 24h</td></tr>' : ''}
-        </tbody></table></div></div>
-      </div>
-      <div class="card flush mt"><div class="card-h"><h3>${ic('globe')} Exposed ports</h3><div class="r"><button class="btn sm ghost" data-go="ports">All ports ${ic('ext')}</button></div></div><div class="tbl-wrap"><table class="tbl"><tbody>
-        ${pub.map(l => `<tr><td class="mono"><b>${l.port}</b>/${l.proto}</td><td>${esc(l.svc || '')}</td><td>${esc(l.proc)}</td><td>${l.ctr ? `<span class="badge acc">${esc(l.ctr)}</span>` : ''}</td></tr>`).join('') || '<tr><td class="mute" style="padding:16px">Nothing listens on every interface</td></tr>'}
-      </tbody></table></div></div>
-      <div class="card flush mt"><div class="card-h"><h3>${ic('list')} Recent failed attempts</h3></div><div class="tbl-wrap" style="max-height:360px"><table class="tbl"><tbody>
-        ${(s.fails || []).slice().reverse().map(x => `<tr><td class="mute" style="white-space:nowrap">${ago(x.ts)}</td><td class="mono">${esc(x.user)}</td><td class="mono">${esc(x.ip)}</td></tr>`).join('') || '<tr><td class="mute" style="padding:16px">None</td></tr>'}
-      </tbody></table></div></div>`;
+    const sess = s.sessions || [];
+    $('#sc-sum').innerHTML = `
+      <button class="stat ${s.failTotal > 20 ? 'warn' : ''}" data-tab="fail"><span class="stat-l">Failed SSH logins · 24h</span><span class="stat-v">${s.failTotal}</span><span class="stat-s">from ${plural(s.failIPs, 'address', 'addresses')}</span></button>
+      <button class="stat" data-tab="sess"><span class="stat-l">Active sessions</span><span class="stat-v">${sess.length}</span><span class="stat-s">${sess.length ? esc([...new Set(sess.map(x => x.user))].join(', ')) : 'nobody logged in'}</span></button>
+      <a class="stat ${pub.length > 8 ? 'warn' : ''}" href="#/ports"><span class="stat-l">Exposed ports</span><span class="stat-v">${this.pub ? pub.length : '—'}</span><span class="stat-s">on every interface · map ${ic('ext')}</span></a>
+      <div class="stat ${fwOn ? '' : 'warn'}"><span class="stat-l">Firewall</span><span class="stat-v" style="font-size:var(--text-lg)">${fwOn ? '<span class="badge ok">active</span>' : '<span class="badge warn">inactive</span>'}</span><span class="stat-s trunc" title="${esc(s.firewall)}">${esc(s.firewall)}</span></div>`;
+    $('#sc-p').innerHTML = (posture.map(([l, t, h]) => `<div class="alert-li ${l}" style="cursor:default">${ic('alert')}<div class="grow"><b>${esc(t)}</b><div class="mute" style="font-size:var(--text-xs)">${esc(h)}</div></div><span class="badge ${l}">${l === 'crit' ? 'critical' : 'warning'}</span></div>`).join('') || `<div class="alert-li" style="cursor:default">${ic('okc', 'ok-t')}<b>No obvious problems found</b></div>`)
+      + `<dl class="kvs" style="margin-top:var(--space-3)"><dt>SSH port</dt><dd class="mono">${esc(sshd.Port || '22 (default)')}</dd><dt>Root login</dt><dd>${esc(sshd.PermitRootLogin || 'default')}</dd><dt>Password auth</dt><dd>${esc(sshd.PasswordAuthentication || 'default (yes)')}</dd></dl>`;
+    $('#sc-nf').textContent = s.failTotal || '';
+    $('#sc-act').innerHTML = this.tab === 'upd' ? `<button class="btn sm" id="sc-upd">${ic('restart')}Check now</button>` : '';
+    const body = $('#sc-b');
+    const empty = (i, t, x) => `<div class="empty">${ic(i)}<b>${t}</b>${x}</div>`;
+    if (this.tab === 'sess') {
+      const acc = (s.accepts || []).slice().reverse();
+      body.innerHTML = sess.length + acc.length ? `<table class="tbl"><thead><tr><th>User</th><th>Status</th><th>From</th><th>When</th></tr></thead><tbody>
+        ${sess.map(x => `<tr><td><b>${esc(x.user)}</b></td><td><span class="badge ok">logged in · ${esc(x.tty)}</span></td><td class="mono">${esc(x.from || 'local')}</td><td class="mute">${esc(x.since)}</td></tr>`).join('')}
+        ${acc.map(x => `<tr><td>${esc(x.user)}</td><td><span class="badge mute">accepted · ${esc(x.how)}</span></td><td class="mono">${esc(x.ip)}</td><td class="mute">${ago(x.ts)}</td></tr>`).join('')}
+      </tbody></table>` : empty('user', 'No SSH logins in the last 24 hours', 'Active sessions and accepted logins appear here.');
+    } else if (this.tab === 'fail') {
+      const top = s.topIPs || [], fails = (s.fails || []).slice().reverse();
+      body.innerHTML = fails.length || top.length ? `
+        ${top.length ? `<div style="padding:var(--space-3) var(--space-4) 0"><p class="label" style="margin:0 0 var(--space-2)">Top offending addresses</p><div class="chips">${top.map(x => `<span class="chip mono">${esc(x.ip)} <span class="badge crit">${x.n}</span></span>`).join('')}</div></div>` : ''}
+        <table class="tbl" style="margin-top:var(--space-2)"><thead><tr><th>When</th><th>User tried</th><th>From</th></tr></thead><tbody>
+        ${fails.map(x => `<tr><td class="mute" style="white-space:nowrap">${ago(x.ts)}</td><td class="mono">${esc(x.user)}</td><td class="mono">${esc(x.ip)}</td></tr>`).join('')}</tbody></table>`
+        : empty('okc', 'No failed logins', 'Nobody has failed an SSH login in the last 24 hours.');
+    } else this.renderUpd();
+  },
+  renderUpd() {
+    const el = $('#sc-b'), u = this.u;
+    if (!u) { el.innerHTML = `<div class="empty"><span class="spin"></span><b>Checking the apt cache…</b></div>`; return; }
+    if (u.err) { el.innerHTML = errorState(u.err, 'sc-upd'); return; }
+    if (!u.supported) { el.innerHTML = `<div class="empty">${ic('pkg')}<b>apt isn't available</b>Update checks need a Debian-based system.</div>`; return; }
+    const sec = u.packages.filter(p => p.security).length;
+    el.innerHTML = `<div class="row wrap" style="padding:var(--space-3) var(--space-4)"><span class="stat-v num">${u.packages.length}</span><span>upgradable</span>${sec ? `<span class="badge crit">${sec} security</span>` : ''}${u.rebootRequired ? '<span class="badge warn">reboot required</span>' : ''}
+        <span class="mute grow" style="text-align:right;font-size:var(--text-xs)">Lists refreshed ${fmtDur(u.listsAge)} ago · apply with <span class="mono">sudo apt update &amp;&amp; sudo apt upgrade</span></span></div>
+      ${u.packages.length ? `<table class="tbl"><thead><tr><th>Package</th><th>Version</th><th>Kind</th></tr></thead><tbody>${u.packages.map(p => `<tr><td class="mono">${esc(p.name)}</td><td class="mono mute">${esc(p.version || '')}</td><td>${p.security ? '<span class="badge crit">security</span>' : '<span class="badge mute">regular</span>'}</td></tr>`).join('')}</tbody></table>`
+        : `<div class="empty">${ic('okc')}<b>Everything is up to date</b></div>`}`;
   },
   async updates() {
-    const el = $('#sc-u');
-    el.innerHTML = '<span class="spin"></span>';
-    let u;
-    try { u = await act(() => api('/api/updates')); } catch { el.textContent = 'Check failed.'; return; }
-    if (!u.supported) { el.textContent = 'apt is not available on this system.'; return; }
-    const sec = u.packages.filter(p => p.security).length;
-    el.innerHTML = `<div class="row wrap" style="margin-bottom:10px"><span class="big" style="color:var(--color-text)">${u.packages.length}</span><span>upgradable</span>${sec ? `<span class="badge crit">${sec} security</span>` : ''}${u.rebootRequired ? '<span class="badge warn">reboot required</span>' : ''}</div>
-      <div style="font-size:12px;margin-bottom:8px">Package lists refreshed ${fmtDur(u.listsAge)} ago. Run <span class="mono">sudo apt update &amp;&amp; sudo apt upgrade</span> in the terminal to apply.</div>
-      <div style="max-height:220px;overflow:auto">${u.packages.map(p => `<div class="li" style="padding:5px 0"><span class="mono grow" style="color:var(--color-text)">${esc(p.name)}</span>${p.security ? '<span class="badge crit">security</span>' : ''}<span class="mono" style="font-size:11.5px">${esc(p.version || '')}</span></div>`).join('')}</div>`;
+    this.u = null;
+    if (this.tab === 'upd') this.renderUpd();
+    try { this.u = await api('/api/updates'); } catch (e) { this.u = { err: e.message }; }
+    if (pageId === 'security' && this.tab === 'upd') this.render();
   },
 };
 
