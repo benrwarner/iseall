@@ -245,11 +245,49 @@ func (r *rctx) run(timeout time.Duration, name string, args ...string) (string, 
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	var out []byte
+	var err error
+	if heavyBins[name] {
+		out, err = runHeavy(ctx, name, args...)
+	} else {
+		out, err = exec.CommandContext(ctx, name, args...).CombinedOutput()
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return string(out), fmt.Errorf("timed out after %s", timeout)
 	}
 	return string(out), err
+}
+
+// Package managers are by far the hungriest commands iseall runs (apt list is ~50 MB), and the
+// service's cgroup is capped at 96 MB including its children. On a machine without swap, two at
+// once got the whole service OOM-killed mid-report. So they run one at a time, and a result
+// under a minute old is shared (a report asks for apt list twice: the Updates check and the agent brief).
+var heavyBins = map[string]bool{"apt": true, "apt-get": true, "dnf": true, "snap": true, "softwareupdate": true}
+
+var heavy = struct {
+	sync.Mutex
+	res map[string]heavyRes
+}{res: map[string]heavyRes{}}
+
+type heavyRes struct {
+	out []byte
+	err error
+	at  time.Time
+}
+
+func runHeavy(ctx context.Context, name string, args ...string) ([]byte, error) {
+	key := name + "\x00" + strings.Join(args, "\x00")
+	heavy.Lock()
+	defer heavy.Unlock()
+	if r, ok := heavy.res[key]; ok && r.err == nil && time.Since(r.at) < time.Minute {
+		return r.out, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	heavy.res[key] = heavyRes{out, err, time.Now()}
+	return out, err
 }
 
 func has(name string) bool { _, err := exec.LookPath(name); return err == nil }

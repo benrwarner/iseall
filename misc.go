@@ -278,6 +278,7 @@ func readSSHActivity(ctx context.Context, since string) sshActivity {
 
 type aptState struct {
 	Supported      bool             `json:"supported"`
+	Err            string           `json:"err,omitempty"` // apt failed (e.g. killed for memory): the list is not trustworthy
 	Packages       []map[string]any `json:"packages"`
 	ListsAge       int64            `json:"listsAge"`
 	RebootRequired bool             `json:"rebootRequired"`
@@ -287,7 +288,10 @@ func readApt(ctx context.Context) aptState {
 	if _, err := exec.LookPath("apt"); err != nil {
 		return aptState{}
 	}
-	out, _ := exec.CommandContext(ctx, "apt", "list", "--upgradable").Output()
+	out, err := runHeavy(ctx, "apt", "list", "--upgradable")
+	if err != nil {
+		return aptState{Supported: true, Packages: []map[string]any{}, Err: "apt list --upgradable failed: " + err.Error()}
+	}
 	pk := []map[string]any{}
 	for _, l := range strings.Split(string(out), "\n") {
 		name, rest, ok := strings.Cut(l, "/")

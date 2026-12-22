@@ -73,8 +73,8 @@ Depth comes from layers (bg → surface → raised), not shadows. The only shado
 
 `tools/ui/` has dev dependencies `playwright` and `@axe-core/playwright`. It uses the system Chrome unless `PW_BUNDLED` is set. Scripts: `shots.mjs` (redacted screenshots; `MOCK=1` for fixtures), `fit.mjs` (scroll check), `axe.mjs` (routes plus overlay states; `AXE_NODES=1` prints nodes), `contrast.mjs` and `peek.mjs`. All take `ISEALL_URL` and `ISEALL_PASS`. `tools/web/` has one dev dependency, `esbuild`: `minify.mjs` writes a minified copy of `web/` to `build/web/` (gitignored), and `go build -tags minified` embeds that copy instead of `web/`. `build.sh` does both by default. Use `MINIFY=0` for a Go-only build. A plain `go build` still embeds `web/` unchanged. No API, data model or business logic changed.
 
-## Open questions
+## Release
 
-The branch history was rewritten before any push: every commit now carries only redacted screenshots, and the hostname in the PLAN.md wireframe is masked.
+Shipped as **v1.1.0**. The `dist/` binaries are rebuilt with the minified UI and committed, so `git pull && sudo ./install.sh` updates a server.
 
-1. **`dist/` binaries.** They are still the v1.0.0 build with the old UI. Rebuild them, and commit them or leave that to the release process?
+The branch history was rewritten before any push: every commit carries only redacted screenshots, and the hostname in the PLAN.md wireframe is masked.

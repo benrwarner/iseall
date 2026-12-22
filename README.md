@@ -73,7 +73,7 @@ Open `http://<host>:8765` and set a password. That's the whole setup.
 | **Trends** | Rolling averages over 1h / 6h / 24h / 7d / 30d for CPU, memory, temperature, load, network and disk: averages, peaks, totals, plain-English insights (e.g. "last hour is 2× busier than usual", "peaked near the throttle point") and a busiest-hours-of-day chart. History survives reboots |
 | **Processes** | Every process with CPU, memory, age, command line, and the **Docker container or systemd service it belongs to**. Sort, filter, signal, renice, inspect |
 | **Network** | Live throughput, routing, and an interface list with a detail pane: addresses, Wi-Fi signal, errors/drops |
-| **Tailscale** | Every device on your tailnet: online/offline, last seen, direct vs relayed, traffic, IPs (click to copy). Online peers are checked for another iseall on the same port, and any that have one get an **Open iseall** button (also in Ctrl K) plus **live metrics**: CPU, memory, temperature, disk, a CPU sparkline, uptime, load, 24h average, containers and alert status. A summary counts dashboards that need attention. Unclaimed dashboards with no password set are flagged |
+| **Tailscale** | Every device on your tailnet: online/offline, last seen, direct vs relayed, traffic, IPs (click to copy). Online peers are checked for another iseall on the same port, and any that have one get an **Open iseall** button (also in Ctrl K) plus **live metrics**: CPU, memory, temperature, disk, a CPU sparkline, uptime, load, 24h average, containers and alert status. A summary counts dashboards that need attention. Unclaimed dashboards with no password set are flagged. Peers are opened by their Tailscale IP; install with `--tailnet` (or `-addr 127.0.0.1:8765,tailscale:8765`) to make a dashboard reachable from your tailnet but not your LAN |
 | **Storage** | Filesystems (with a timeout so dead NFS mounts can't hang it), inodes, devices, per-disk I/O |
 | **Docker** | Containers grouped by compose stack: start/stop/restart/pause/kill/remove, live CPU sparklines, memory, health, logs, inspect (secrets masked), **shell into the container**, set the restart policy (= start on boot). Stack *Update* (pull + up), images, volumes, networks, prune |
 | **Services** | All systemd units with per-service CPU/memory/tasks, start/stop/restart, **start-at-boot toggle**, live journal, unit file |
@@ -101,6 +101,7 @@ MINIFY=0 ./build.sh                # Go only: embeds web/ as written
 sudo ./install.sh                  # installs + enables iseall.service (starts on every boot)
 sudo ./install.sh --kiosk          # …and opens it full-screen on the Pi's display at login
 sudo ./install.sh --port 9000      # different port
+sudo ./install.sh --tailnet         # reachable only from the Pi itself and your Tailscale devices
 sudo ./install.sh --uninstall
 ```
 
